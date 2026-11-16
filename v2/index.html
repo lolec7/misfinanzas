@@ -1039,11 +1039,48 @@ async function saveTx() {
     payment_method: medio, expense_type: gasto ? $('#f-sub').value : null, source: 'manual',
     reimbursable_by: reimb ? payer : null
   };
+  if (S.editId) return saveEdit(row);
   const saved = must(await sb.from('transactions').insert(row).select().single());
   S.txs.unshift(normTx(saved));
   S.txs.sort((a, b) => b.occurred_on.localeCompare(a.occurred_on));
   fillMonthSelects(); renderResumen(); renderMovs(); renderBudgets();
   toast('Movimiento guardado ✓'); clearForm(); $('#f-monto').focus();
+}
+/* Editar un movimiento: se reutiliza el formulario de Cargar. Solo se cambian los campos del
+   formulario; estado, origen (source/external_id) y vínculos de reintegro/cuotas no se tocan. */
+function setEditUi(on) {
+  $('#btn-save').innerHTML = on ? '<i class="ti ti-check"></i>Guardar cambios' : '<i class="ti ti-check"></i>Guardar';
+  $('#btn-clear').textContent = on ? 'Cancelar edición' : 'Limpiar';
+}
+function cancelEdit() { S.editId = null; clearForm(); setEditUi(false); }
+function startEditTx(id) {
+  const t = S.txs.find((x) => x.id === id); if (!t) return;
+  if (t.reimbursement_id) throw new Error('Este gasto ya está reintegrado. Deshacé el reintegro antes de editarlo.');
+  const b = $$('.tab-btn').find((x) => x.dataset.tab === 'cargar'); if (b) b.click();
+  S.editId = id; setTipo(t.kind); setEditUi(true);
+  $('#f-fecha').value = t.occurred_on; $('#f-monto').value = t.amount; $('#f-moneda').value = t.currency;
+  $('#f-fx').value = t.fx_rate || ''; if (t.fx_source) $('#f-fxsrc').value = t.fx_source; onMonedaChange();
+  $('#f-cat').value = t.category_id || ''; $('#f-acc').value = t.account_id || '';
+  if (t.kind === 'gasto') {
+    if (t.payment_method) $('#f-medio').value = t.payment_method; onMedioChange();
+    $('#f-card').value = t.card_id || ''; $('#f-sub').value = t.expense_type || 'variable'; S.subTouched = true; $('#f-subhint').textContent = '';
+    $('#f-reimb').checked = !!t.reimbursable_by; $('#f-payer').classList.toggle('hidden', !t.reimbursable_by); $('#f-payer').value = t.reimbursable_by || '';
+  }
+  $('#f-desc').value = t.description || ''; $('#f-tags').value = (t.tags || []).join(', '); $('#f-notes').value = t.notes || '';
+  window.scrollTo({ top: 0 });
+  toast('Editando movimiento: cambiá lo que haga falta y tocá «Guardar cambios»');
+}
+async function saveEdit(row) {
+  const id = S.editId; const old = S.txs.find((x) => x.id === id);
+  if (!old) { cancelEdit(); throw new Error('Ese movimiento ya no existe'); }
+  const upd = { ...row }; delete upd.workspace_id; delete upd.status; delete upd.source;
+  if (row.kind !== 'gasto') upd.payment_method = old.payment_method || null;
+  const saved = must(await sb.from('transactions').update(upd).eq('id', id).select().single());
+  const i = S.txs.findIndex((x) => x.id === id); S.txs[i] = normTx(saved);
+  S.txs.sort((a, b) => b.occurred_on.localeCompare(a.occurred_on));
+  cancelEdit(); fillMonthSelects(); renderResumen(); renderMovs(); renderBudgets(); renderCuotas();
+  const b = $$('.tab-btn').find((x) => x.dataset.tab === 'movs'); if (b) b.click();
+  toast('Movimiento actualizado ✓');
 }
 
 /* =====================================================================
@@ -1073,6 +1110,7 @@ function renderMovs() {
           ${t.reimbursable_by ? `<span class="chip proj">${t.reimbursement_id ? 'reintegrado' : 'a reintegrar'} · ${esc(t.reimbursable_by)}</span>` : ''}
           ${t.status === 'proyectado' ? '<span class="chip proj">proyectado</span>' : ''}${t.tags.map((x) => `<span class="chip">#${esc(x)}</span>`).join('')}</div></div>
       <div class="tx-amt ${t.kind === 'ingreso' ? 'i' : 'g'}">${main}${sub}</div>
+      <button class="btn btn-ghost btn-xs" data-edit="${t.id}" aria-label="Editar"><i class="ti ti-pencil"></i></button>
       <button class="btn btn-danger btn-xs" data-del="${t.id}" aria-label="Eliminar"><i class="ti ti-trash"></i></button></div>`;
   };
   const xferHtml = (x) => {
@@ -2125,7 +2163,7 @@ function bindEvents() {
   $('#f-desc').oninput = applyRemembered;
   $('#f-sub').onchange = () => { S.subTouched = true; $('#f-subhint').textContent = ''; };
   $('#f-fxsrc').onchange = () => { localStorage.setItem('mf_fxsrc', $('#f-fxsrc').value); refreshFx(); };
-  $('#btn-clear').onclick = clearForm;
+  $('#btn-clear').onclick = () => (S.editId ? cancelEdit() : clearForm());
   $('#f-reimb').onchange = () => { const on = $('#f-reimb').checked; $('#f-payer').classList.toggle('hidden', !on); if (on && !$('#f-payer').value) $('#f-payer').value = localStorage.getItem('mf_payer') || 'Empleador'; };
   $('#btn-save').onclick = (e) => guard(saveTx, e.currentTarget);
   $('#btn-csv').onclick = exportCsv;
@@ -2182,7 +2220,7 @@ function bindEvents() {
   $('#btn-json').onclick = () => download('misfinanzas-backup.json', JSON.stringify({ exportado: new Date().toISOString(), espacio: S.ws, categorias: S.cats, cuentas: S.accounts, tarjetas: S.cards, presupuestos: S.budgets, movimientos: S.txs, reintegros: S.reimb, transferencias: S.transfers }, null, 2), 'application/json');
   // Delegación de eventos para botones generados dinámicamente
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-del],[data-delbudget],[data-arch],[data-nologo],[data-viewpdf],[data-adjacc],[data-renplan],[data-paygo],[data-delstm],[data-gotab],#btn-stm-save,#btn-stm-cancel,[data-switch],[data-undoreimb],[data-togtype],[data-deltransfer],[data-xfer],#btn-reimb'); if (!t) return;
+    const t = e.target.closest('[data-del],[data-edit],[data-delbudget],[data-arch],[data-nologo],[data-viewpdf],[data-adjacc],[data-renplan],[data-paygo],[data-delstm],[data-gotab],#btn-stm-save,#btn-stm-cancel,[data-switch],[data-undoreimb],[data-togtype],[data-deltransfer],[data-xfer],#btn-reimb'); if (!t) return;
     if (t.id === 'btn-reimb') return guard(registerReimb, t);
     if (t.id === 'btn-stm-save') return guard(saveStatement, t);
     if (t.id === 'btn-stm-cancel') { S.stm = null; $('#q-file').value = ''; $('#q-preview').innerHTML = ''; return; }
@@ -2197,6 +2235,7 @@ function bindEvents() {
     if (t.dataset.nologo) return guard(() => setLogo(t.dataset.nologo, null));
     if (t.dataset.togtype) return guard(() => toggleType(t.dataset.togtype));
     if (t.dataset.undoreimb) return guard(() => undoReimb(t.dataset.undoreimb));
+    if (t.dataset.edit) return guard(() => startEditTx(t.dataset.edit));
     if (t.dataset.del) guard(() => deleteTx(t.dataset.del));
     else if (t.dataset.delbudget) guard(() => deleteBudget(t.dataset.delbudget));
     else if (t.dataset.arch) { const [table, id] = t.dataset.arch.split(':'); guard(() => toggleArchive(table, id)); }
