@@ -191,6 +191,9 @@ button.chip:active{opacity:.6}
 .fx-main .fx-t{flex:1;min-width:0;overflow-wrap:anywhere}
 .fx-main .fx-a{font-family:'DM Mono',monospace;white-space:nowrap;font-size:12px}
 .fx-row.off{opacity:.55}
+.fx-bar{display:flex;gap:.8rem;align-items:center;justify-content:space-between;padding:.3rem 0 .5rem;font-size:13px}
+.fx-bar label{display:flex;gap:.4rem;align-items:center;cursor:pointer}
+.fx-bar input{width:auto}
 .fx-det{margin:.4rem 0 .2rem 1.5rem;display:grid;gap:.4rem}
 .fx-det label{font-size:11.5px;color:var(--text2)}
 .fx-det .fx-match{font-size:12px;background:var(--amber-bg);border:0.5px solid var(--amber-bd);border-radius:var(--r-sm);padding:.4rem .5rem}
@@ -1053,8 +1056,10 @@ function renderMovs() {
   if (cat) mv = mv.filter((t) => t.category_id === cat);
   let xs = S.transfers.filter((x) => x.occurred_on.slice(0, 7) === mes);
   if (cat || (tipo && tipo !== 'transferencia')) xs = [];
+  let cps = S.stmts.filter((x) => x.paid_on && x.paid_account_id && x.paid_on.slice(0, 7) === mes);
+  if (cat || (tipo && tipo !== 'transferencia')) cps = [];
   const box = $('#m-list');
-  if (!mv.length && !xs.length) { box.innerHTML = '<div class="empty"><i class="ti ti-inbox"></i>Sin movimientos para este período</div>'; $('#m-count').textContent = ''; return; }
+  if (!mv.length && !xs.length && !cps.length) { box.innerHTML = '<div class="empty"><i class="ti ti-inbox"></i>Sin movimientos para este período</div>'; $('#m-count').textContent = ''; return; }
   const txHtml = (t) => {
     const c = catById(t.category_id), a = accById(t.account_id), k = cardById(t.card_id);
     const sign = t.kind === 'ingreso' ? '+' : '−';
@@ -1081,11 +1086,19 @@ function renderMovs() {
       <div class="tx-amt t">${m(x.amount_out, cf)}${cf === ct ? '' : `<small>→ ${m(x.amount_in, ct)}${x.fx_rate ? ' · cot. ' + fmtN(x.fx_rate) : ''}</small>`}</div>
       <button class="btn btn-danger btn-xs" data-deltransfer="${x.id}" aria-label="Eliminar transferencia"><i class="ti ti-trash"></i></button></div>`;
   };
+  const cpHtml = (x) => {
+    const a = accById(x.paid_account_id);
+    return `<div class="tx">
+      <div class="tx-date">${x.paid_on.slice(8, 10)}/${x.paid_on.slice(5, 7)}</div>
+      <div class="tx-main"><div class="tx-desc"><i class="ti ti-credit-card" style="color:var(--accent)"></i> Pago del resumen · ${esc(cardName(x.card_id))}</div>
+        <div class="tx-meta"><span class="chip">pago de tarjeta</span><span class="chip">${esc(a ? a.name : '¿?')}</span><span class="chip">vence ${fmtDmy(x.due_on)}</span></div></div>
+      <div class="tx-amt t">−${fmtN(x.paid_ars)}<small>no es un gasto</small></div></div>`;
+  };
   // Movimientos y transferencias juntos, de la fecha más nueva a la más vieja (el orden entre los del mismo día se respeta)
-  const items = [...mv.map((t) => ({ d: t.occurred_on, h: txHtml(t) })), ...xs.map((x) => ({ d: x.occurred_on, h: xferHtml(x) }))]
+  const items = [...mv.map((t) => ({ d: t.occurred_on, h: txHtml(t) })), ...xs.map((x) => ({ d: x.occurred_on, h: xferHtml(x) })), ...cps.map((x) => ({ d: x.paid_on, h: cpHtml(x) }))]
     .sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
   box.innerHTML = items.map((i) => i.h).join('');
-  $('#m-count').textContent = `${mv.length} movimiento${mv.length === 1 ? '' : 's'}${xs.length ? ` · ${xs.length} transferencia${xs.length === 1 ? '' : 's'}` : ''}`;
+  $('#m-count').textContent = `${mv.length} movimiento${mv.length === 1 ? '' : 's'}${xs.length ? ` · ${xs.length} transferencia${xs.length === 1 ? '' : 's'}` : ''}${cps.length ? ` · ${cps.length} pago${cps.length === 1 ? '' : 's'} de tarjeta` : ''}`;
 }
 async function deleteTransfer(id) {
   if (!confirm('¿Eliminar esta transferencia? Los saldos de las dos cuentas vuelven a como estaban antes de hacerla.')) return;
@@ -1307,21 +1320,26 @@ async function onStatementFile(file) {
     renderStatementPreview();
   } catch (e) { box.innerHTML = ''; throw e; }
 }
-/* ---- Elegir compras del resumen para marcarlas como gasto FIJO ---------------------------
-   Solo compras sin cuota y positivas (las cuotas ya se cargan como plan). Cada una tildada crea
-   un gasto (credito, fijo) o, si ya lo tenias cargado, solo lo marca como fijo. El estado vive en
+/* ---- Cargar las compras de un resumen (tuyas, fijas o de la empresa) -------------------------
+   Solo compras sin cuota y positivas (las cuotas ya se cargan como plan) + una linea con los
+   impuestos y cargos del resumen. Cada compra tildada crea un gasto de tarjeta (credito) con la fecha
+   de la compra o, si ya lo tenias cargado y decis "es el mismo", solo lo actualiza. El estado vive en
    S.stm.fx para que cambiar la tarjeta no pierda lo tildado. Anti-duplicado: lo decide el servidor
-   (sql/12) con una clave armada con el texto ORIGINAL del resumen. */
+   (sql/13) con una clave armada con el texto ORIGINAL del resumen. El resumen no trae la cotizacion de
+   las compras en dolares: se pide una sola para todas (se precarga el MEP de hoy). */
 function stmCandidates(st) {
   if (st.cand) return st.cand;
   const seen = {};
-  st.cand = (st.r.lines || []).map((l, i) => ({ ...l, i })).filter((l) => !l.cuota && l.amount > 0 && l.date).map((l) => {
+  const base = (st.r.lines || []).map((l, i) => ({ ...l, i })).filter((l) => !l.cuota && l.amount > 0 && l.date).map((l) => {
     const k = `${l.date}|${normS(l.description)}|${l.amount}|${l.currency}`; seen[k] = (seen[k] || 0) + 1; return { ...l, n: seen[k] };
   });
-  return st.cand;
+  const r = st.r; const tot = Math.round([...(r.tax_lines || []), ...(r.other_lines || [])].reduce((a, x) => a + x.amount, 0) * 100) / 100;
+  if (tot > 0 && (r.closed_on || r.due_on)) base.push({ i: 'tax', tax: true, date: r.closed_on || r.due_on, description: 'Impuestos y cargos del resumen', amount: tot, currency: 'ARS', cuota: false, n: 1 });
+  st.cand = base; return base;
 }
 const dayNum = (iso) => Math.round(Date.parse(iso + 'T00:00:00Z') / 864e5);
 function stmMatch(l, cardId) {
+  if (l.tax) return null;
   let best = null, bd = 99;
   S.txs.forEach((t) => {
     if (!isPlainExpense(t) || t.currency !== l.currency || Math.abs(t.amount - l.amount) > 0.01) return;
@@ -1332,23 +1350,34 @@ function stmMatch(l, cardId) {
   return best;
 }
 function stmLoaded(l, cardId) {
-  const tail = `:${l.date}:`, end = `:${l.amount.toFixed(2)}:${l.currency}:${l.n}`;
-  return S.txs.some((t) => t.source === 'import' && String(t.external_id || '').startsWith(`stm:${cardId}${tail}`) && String(t.external_id).endsWith(end));
+  const end = `:${l.amount.toFixed(2)}:${l.currency}:${l.n}`;
+  return S.txs.some((t) => t.source === 'import' && String(t.external_id || '').startsWith(`stm:${cardId}:${l.date}:`) && String(t.external_id).endsWith(end));
+}
+function stmPayerDefault() {
+  const c = {}; S.txs.forEach((t) => { if (t.reimbursable_by) c[t.reimbursable_by] = (c[t.reimbursable_by] || 0) + 1; });
+  return Object.keys(c).sort((a, b) => c[b] - c[a])[0] || 'Willies';
+}
+function stmInit(st) {
+  if (!st.usd) st.usd = { rate: '', auto: false, autoVal: '', tried: false };
+  if (st.payer == null) st.payer = stmPayerDefault();
 }
 function fxState(l) {
   const st = S.stm; st.fx = st.fx || {};
   if (!st.fx[l.i]) {
-    const prev = S.txs.filter((t) => t.kind === 'gasto' && t.category_id && normS(t.description) === normS(l.description)).sort((a, b) => b.occurred_on.localeCompare(a.occurred_on))[0];
+    const prev = l.tax ? null : S.txs.filter((t) => t.kind === 'gasto' && t.category_id && normS(t.description) === normS(l.description)).sort((a, b) => b.occurred_on.localeCompare(a.occurred_on))[0];
     const cat = prev && catById(prev.category_id) && !catById(prev.category_id).archived ? prev.category_id : '';
-    st.fx[l.i] = { on: false, name: l.description, cat, mode: 'same', rate: '', rateAuto: false };
+    st.fx[l.i] = { on: false, name: l.tax ? 'Impuestos y cargos de la tarjeta' : l.description, cat, type: 'variable', mode: 'same' };
   }
   return st.fx[l.i];
 }
 function fxPickerHtml() {
   const st = S.stm; if (!st) return '';
   const cand = stmCandidates(st); if (!cand.length) return '';
+  stmInit(st);
   const cardId = st.cardId; const cats = S.cats.filter((c) => !c.archived && c.kind === 'gasto');
-  const nOn = cand.filter((l) => fxState(l).on).length;
+  const sel = cand.filter((l) => fxState(l).on && !stmLoaded(l, cardId));
+  const free = cand.filter((l) => !stmLoaded(l, cardId));
+  const anyUsd = sel.some((l) => l.currency === 'USD'); const nW = sel.filter((l) => fxState(l).type === 'willies');
   const rows = cand.map((l) => {
     const f = fxState(l); const done = stmLoaded(l, cardId);
     const amt = l.currency === 'USD' ? `USD ${l.amount.toLocaleString('es-AR', { minimumFractionDigits: 2 })}` : fmtN(l.amount);
@@ -1358,49 +1387,73 @@ function fxPickerHtml() {
       det = `<div class="fx-det">
         <div><label>Nombre del gasto</label><input type="text" maxlength="120" data-fx="name" data-i="${l.i}" value="${esc(f.name)}"></div>
         <div><label>Categoría</label><select data-fx="cat" data-i="${l.i}"><option value="">Sin categoría</option>${cats.map((c) => `<option value="${c.id}"${c.id === f.cat ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
-        ${l.currency === 'USD' ? `<div><label>Cotización (ARS por USD) — el resumen no la trae</label><input type="text" inputmode="decimal" data-fx="rate" data-i="${l.i}" value="${esc(f.rate)}" placeholder="Consultando MEP…"><div class="hint" data-fxhint="${l.i}">${f.rateAuto ? 'MEP de hoy. Poné la que usaste al pagar si fue otra.' : ''}</div></div>` : ''}
+        <div><label>¿De quién es?</label><select data-fx="type" data-i="${l.i}">
+          <option value="variable"${f.type === 'variable' ? ' selected' : ''}>Mío · variable</option>
+          <option value="fijo"${f.type === 'fijo' ? ' selected' : ''}>Mío · fijo (se repite todos los meses)</option>
+          <option value="willies"${f.type === 'willies' ? ' selected' : ''}>De la empresa (a reintegrar)</option></select></div>
         ${m ? `<div class="fx-match"><b>Ya tenés cargado «${esc(m.description)}»</b> (${fmtDmy(m.occurred_on)}, mismo monto).
-          <label><input type="radio" name="fxm${l.i}" data-fx="mode" data-i="${l.i}" value="same"${f.mode !== 'new' ? ' checked' : ''}> Es el mismo: solo marcarlo como fijo</label>
+          <label><input type="radio" name="fxm${l.i}" data-fx="mode" data-i="${l.i}" value="same"${f.mode !== 'new' ? ' checked' : ''}> Es el mismo: solo actualizarlo</label>
           <label><input type="radio" name="fxm${l.i}" data-fx="mode" data-i="${l.i}" value="new"${f.mode === 'new' ? ' checked' : ''}> Es otro: crear uno nuevo</label></div>` : ''}
       </div>`;
     }
     return `<div class="fx-row${done ? ' off' : ''}"><label class="fx-main"><input type="checkbox" data-fx="on" data-i="${l.i}"${f.on && !done ? ' checked' : ''}${done ? ' disabled' : ''}>
-      <span class="fx-t">${esc(l.description)}<br><span class="hint">${fmtDmy(l.date)}${done ? ' · ya cargado como fijo' : ''}</span></span><span class="fx-a">${amt}</span></label>${det}</div>`;
+      <span class="fx-t">${esc(l.description)}<br><span class="hint">${fmtDmy(l.date)}${l.tax ? ' · suma de impuestos, percepciones e intereses' : ''}${done ? ' · ya cargado' : ''}${f.on && !done && f.type === 'willies' ? ' · de la empresa' : ''}</span></span><span class="fx-a">${amt}</span></label>${det}</div>`;
   }).join('');
-  return `<details class="fx-pick"${st.fxOpen || nOn ? ' open' : ''}><summary>Marcar compras como gasto fijo (${cand.length})${nOn ? ` · ${nOn} elegida(s)` : ''}</summary>
-    <p class="hint" style="margin:0 0 .4rem">Tildá las que se repiten todos los meses (suscripciones, gimnasio…). Se cargan como gasto fijo y entran en «Próximo mes». Las cuotas no aparecen acá: ya se cargan solas.</p>${rows}</details>`;
+  const sumW = nW.reduce((a, l) => a + (l.currency === 'ARS' ? l.amount : 0), 0);
+  return `<details class="fx-pick"${st.fxOpen || sel.length ? ' open' : ''}><summary>Cargar compras del resumen (${cand.length})${sel.length ? ` · ${sel.length} elegida(s)` : ''}</summary>
+    <p class="hint" style="margin:0 0 .4rem">Tildá las compras que querés cargar como gasto (con la fecha en que las hiciste). Las cuotas no aparecen acá: ya se cargan solas. Si una es de la empresa, elegí «De la empresa» y queda para reintegrar.</p>
+    <div class="fx-bar"><label><input type="checkbox" data-fxg="all"${free.length && sel.length === free.length ? ' checked' : ''}${free.length ? '' : ' disabled'}> Elegir todas</label>${nW.length ? `<span class="hint">${nW.length} de la empresa${sumW ? ` · ${fmtN(sumW)}` : ''}</span>` : ''}</div>
+    ${anyUsd ? `<div class="fx-det" style="margin:.2rem 0 .4rem"><div><label for="fx-usd">Cotización del dólar (ARS por USD) para las compras en dólares</label><input type="text" inputmode="decimal" id="fx-usd" data-fxg="usd" value="${esc(st.usd.rate)}" placeholder="${st.usd.tried ? 'Cargala a mano' : 'Consultando MEP…'}">
+      <div class="hint">El resumen no la trae. ${st.usd.auto ? 'Está el MEP de hoy. ' : ''}Si ya pagaste, la que usó el banco es (monto pagado − total en pesos) ÷ USD del resumen.</div></div></div>` : ''}
+    ${nW.length ? `<div class="fx-det" style="margin:.2rem 0 .4rem"><div><label for="fx-payer">Empresa que reintegra</label><input type="text" id="fx-payer" maxlength="60" data-fxg="payer" value="${esc(st.payer)}"></div></div>` : ''}
+    ${rows}</details>`;
 }
 function renderFxPicker() { const b = $('#q-fxpick'); if (b && S.stm) b.innerHTML = fxPickerHtml(); }
+async function ensureUsdRate(st) {
+  stmInit(st); if (st.usd.rate || st.usd.tried) return; st.usd.tried = true;
+  try {
+    const x = await fetchFx('bolsa');
+    if (S.stm === st && !st.usd.rate) { st.usd.rate = String(x.rate); st.usd.auto = true; st.usd.autoVal = String(x.rate); const i = $('#fx-usd'); if (i) { i.value = st.usd.rate; i.placeholder = ''; } }
+  } catch (e) { const i = $('#fx-usd'); if (i) i.placeholder = 'No pude traer el MEP: cargala a mano'; }
+}
 async function onFxChange(el) {
-  const st = S.stm; if (!st) return;
+  const st = S.stm; if (!st) return; stmInit(st); st.fxOpen = true;
+  if (el.dataset.fxg) {
+    const k = el.dataset.fxg;
+    if (k === 'all') {
+      const on = el.checked; stmCandidates(st).forEach((l) => { if (!stmLoaded(l, st.cardId)) fxState(l).on = on; });
+      renderFxPicker(); if (on && stmCandidates(st).some((l) => l.currency === 'USD')) ensureUsdRate(st);
+    } else if (k === 'usd') { st.usd.rate = el.value; if (st.usd.auto && el.value.trim() !== st.usd.autoVal) st.usd.auto = false; }
+    else if (k === 'payer') st.payer = el.value;
+    return;
+  }
   const l = stmCandidates(st).find((x) => String(x.i) === el.dataset.i); if (!l) return;
-  const f = fxState(l); const k = el.dataset.fx; st.fxOpen = true;
+  const f = fxState(l); const k = el.dataset.fx;
   if (k === 'on') {
     if (f.on === el.checked) return; f.on = el.checked; renderFxPicker();
-    if (f.on && l.currency === 'USD' && !f.rate) {
-      try {
-        const x = await fetchFx('bolsa');
-        if (S.stm === st && f.on && !f.rate) { f.rate = String(x.rate); f.rateAuto = true; f.autoVal = String(x.rate); const inp = document.querySelector(`[data-fx="rate"][data-i="${l.i}"]`); if (inp) inp.value = f.rate; const h = document.querySelector(`[data-fxhint="${l.i}"]`); if (h) h.textContent = 'MEP de hoy. Poné la que usaste al pagar si fue otra.'; }
-      } catch (e) { const h = document.querySelector(`[data-fxhint="${l.i}"]`); if (h) h.textContent = 'No pude traer la cotización: cargala a mano.'; }
-    }
+    if (f.on && l.currency === 'USD') ensureUsdRate(st);
   } else if (k === 'name') f.name = el.value;
   else if (k === 'cat') f.cat = el.value;
   else if (k === 'mode') f.mode = el.value;
-  else if (k === 'rate') { f.rate = el.value; if (f.rateAuto && el.value.trim() !== f.autoVal) f.rateAuto = false; }
+  else if (k === 'type') { f.type = el.value; renderFxPicker(); }
 }
-function collectFixed(cardId) {
-  const st = S.stm; const out = [];
+function collectLines(cardId) {
+  const st = S.stm; stmInit(st); const out = [];
   stmCandidates(st).forEach((l) => {
     const f = fxState(l); if (!f.on || stmLoaded(l, cardId)) return;
     const name = f.name.trim(); if (!name) throw new Error(`Poné un nombre a «${l.description}»`);
     if (name.length > 120) throw new Error(`El nombre de «${l.description}» es muy largo (máx. 120)`);
     let rate = null;
     if (l.currency === 'USD') {
-      rate = Number(String(f.rate).replace(',', '.'));
-      if (!(rate > 0)) throw new Error(`Falta la cotización del dólar en «${name}»`);
+      rate = Number(String(st.usd.rate).replace(',', '.'));
+      if (!(rate > 0)) throw new Error('Falta la cotización del dólar para las compras en dólares');
     }
+    const payer = st.payer.trim();
+    if (f.type === 'willies' && !payer) throw new Error('Poné el nombre de la empresa que reintegra');
     const m = stmMatch(l, cardId);
-    out.push({ date: l.date, description: name, src: l.description, amount: l.amount, currency: l.currency, fx_rate: rate, fx_source: l.currency === 'USD' ? (f.rateAuto ? 'bolsa' : 'manual') : null, category_id: f.cat || null, n: l.n, link_tx: m && f.mode !== 'new' ? m.id : null });
+    out.push({ date: l.date, description: name, src: l.tax ? 'Impuestos y cargos del resumen' : l.description, amount: l.amount, currency: l.currency, fx_rate: rate,
+      fx_source: l.currency === 'USD' ? (st.usd.auto ? 'bolsa' : 'manual') : null, category_id: f.cat || null, n: l.n,
+      expense_type: f.type === 'fijo' ? 'fijo' : 'variable', reimbursable_by: f.type === 'willies' ? payer : null, link_tx: m && f.mode !== 'new' ? m.id : null });
   });
   return out;
 }
@@ -1429,7 +1482,7 @@ function renderStatementPreview() {
 async function saveStatement() {
   const st = S.stm; if (!st) return; const r = st.r; const card = $('#q-pcard').value;
   if (!card) throw new Error('Elegí la tarjeta');
-  const fixed = collectFixed(card); // se valida ANTES de guardar nada
+  const lines = collectLines(card); // se valida ANTES de guardar nada
   const saved = must(await sb.rpc('save_card_statement', { p_workspace: S.ws.id, p_card: card, p_due: r.due_on, p_closed_on: r.closed_on, p_total_ars: r.total_ars, p_total_usd: r.total_usd || 0, p_min_ars: r.min_ars, p_rg5617_ars: r.rg5617_ars || 0 }));
   let msg = saved.already_paid ? 'Ese resumen ya estaba pagado (no se modificó).' : 'Resumen guardado.';
   if (!saved.already_paid && r.cuotas.length) {
@@ -1437,15 +1490,16 @@ async function saveStatement() {
     const imp = must(await sb.rpc('import_card_cuotas', { p_workspace: S.ws.id, p_card: card, p_plans: plans }));
     msg += ` Cuotas: ${imp.plans_created} plan(es) nuevo(s), ${imp.plans_duplicate} ya cargado(s).`;
   }
-  if (fixed.length) {
+  if (lines.length) {
     try {
-      const fr = must(await sb.rpc('import_statement_fixed', { p_workspace: S.ws.id, p_card: card, p_lines: fixed }));
+      const fr = must(await sb.rpc('import_statement_lines', { p_workspace: S.ws.id, p_card: card, p_lines: lines }));
       const parts = [];
-      if (fr.created) parts.push(`${fr.created} creado(s)`);
-      if (fr.linked) parts.push(`${fr.linked} marcado(s) como fijo`);
-      if (fr.duplicate) parts.push(`${fr.duplicate} ya estaba(n) cargado(s)`);
-      msg += ` Fijos: ${parts.join(', ') || 'nada para cargar'}.`;
-    } catch (e) { msg += ` Pero NO se cargaron los gastos fijos (${e.message || e}). ¿Corriste sql/12? Podés volver a subir el mismo PDF: no duplica.`; }
+      if (fr.created) parts.push(`${fr.created} creada(s)`);
+      if (fr.linked) parts.push(`${fr.linked} actualizada(s)`);
+      if (fr.duplicate) parts.push(`${fr.duplicate} ya estaba(n) cargada(s)`);
+      const w = lines.filter((x) => x.reimbursable_by).length;
+      msg += ` Compras: ${parts.join(', ') || 'nada para cargar'}${w ? ` (${w} de la empresa, a reintegrar)` : ''}.`;
+    } catch (e) { msg += ` Pero NO se cargaron las compras (${e.message || e}). ¿Corriste sql/13? Podés volver a subir el mismo PDF: no duplica.`; }
   }
   // PDF al archivo privado (si falla, los datos ya quedaron guardados)
   const path = `${S.ws.id}/${card}/${r.due_on}.pdf`;
@@ -1463,6 +1517,11 @@ function stmRowTop(x) {
     <div class="plan-num"><b>${fmtN(x.total_ars)}</b> ARS${Number(x.total_usd) > 0 ? `<br>USD ${Number(x.total_usd).toLocaleString('es-AR', { minimumFractionDigits: 2 })}` : ''}</div></div>`;
 }
 const pdfBtn = (x) => (x.pdf_path ? `<button class="btn btn-ghost btn-xs" data-viewpdf="${esc(x.pdf_path)}"><i class="ti ti-file-text"></i>Ver PDF</button>` : '');
+function payAccOptions() {
+  const list = S.accounts.filter((a) => !a.archived && a.currency === 'ARS' && a.kind !== 'efectivo').concat(S.accounts.filter((a) => !a.archived && a.currency === 'ARS' && a.kind === 'efectivo'));
+  const def = (list.find((a) => a.kind === 'banco') || list[0] || {}).id;
+  return list.map((a) => `<option value="${a.id}"${a.id === def ? ' selected' : ''}>${esc(a.name)}</option>`).join('') + '<option value="">Ninguna (no descontar de ninguna cuenta)</option>';
+}
 function payOptions(x) {
   const total = Number(x.total_ars), rg = Number(x.rg5617_ars) || 0, usd = Number(x.total_usd) || 0; const o = [];
   o.push(['total', `Total del resumen · ${fmtN(total)}`, total]);
@@ -1478,6 +1537,7 @@ function renderStatements() {
     return `<div class="stm" data-stm="${x.id}">${stmRowTop(x)}
       <div class="fg"><label>¿Cómo lo pagás?</label><select data-payopt="${x.id}">${opts.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('')}</select></div>
       ${opts.length > 2 ? `<p class="hint" style="margin:-.2rem 0 .5rem">«Sin RG 5617»: pagás en pesos el total menos la percepción de ${fmtN(x.rg5617_ars)} y los USD ${Number(x.total_usd).toLocaleString('es-AR', { minimumFractionDigits: 2 })} con dólares. Si el banco igual la cobra, aparece como saldo en el próximo resumen.</p>` : ''}
+      <div class="fg"><label>¿De qué cuenta salió la plata?</label><select data-payacc="${x.id}">${payAccOptions()}</select></div>
       <div class="add-row" style="margin-bottom:.4rem"><div class="fg"><label>Monto en pesos</label><input type="number" inputmode="decimal" step="0.01" min="0" data-payamt="${x.id}" value="${opts[0][2]}" readonly></div>
         <div class="fg"><label>Fecha de pago</label><input type="date" data-paydate="${x.id}" value="${localDate()}"></div></div>
       <div style="display:flex;gap:.5rem;flex-wrap:wrap"><button class="btn btn-primary btn-sm" data-paygo="${x.id}"><i class="ti ti-check"></i>Registrar pago</button>${pdfBtn(x)}
@@ -1503,8 +1563,13 @@ async function payStatement(id) {
   const date = document.querySelector(`[data-paydate="${id}"]`).value;
   if (!(amt >= 0)) throw new Error('Cargá el monto pagado'); if (!date) throw new Error('Falta la fecha de pago');
   const usd = optV === 'sin5617' ? Number(x.total_usd) : null;
-  if (!confirm(`¿Registrar pago de $${fmtN(amt)}${usd ? ' + USD ' + usd : ''} del resumen de ${cardName(x.card_id)} (vence ${fmtDmy(x.due_on)})?`)) return;
-  const r = must(await sb.rpc('register_card_payment', { p_workspace: S.ws.id, p_card: x.card_id, p_due: x.due_on, p_paid_on: date, p_paid_ars: amt, p_paid_usd: usd }));
+  const accSel = document.querySelector(`[data-payacc="${id}"]`); const accId = accSel && accSel.value ? accSel.value : null; const acc = accId ? accById(accId) : null;
+  if (!confirm(`¿Registrar pago de $${fmtN(amt)}${usd ? ' + USD ' + usd : ''} del resumen de ${cardName(x.card_id)} (vence ${fmtDmy(x.due_on)})?\n${acc ? `Se descuenta de ${acc.name}.` : 'No se descuenta de ninguna cuenta.'}`)) return;
+  const args = { p_workspace: S.ws.id, p_card: x.card_id, p_due: x.due_on, p_paid_on: date, p_paid_ars: amt, p_paid_usd: usd };
+  if (accId) args.p_account = accId;
+  let r;
+  try { r = must(await sb.rpc('register_card_payment', args)); }
+  catch (e) { if (accId && /p_account|Could not find the function|schema cache/i.test(e.message || '')) throw new Error('Falta correr sql/13 en Supabase para poder descontar el pago de una cuenta. No se registró nada.'); throw e; }
   toast(r.message || 'Pago registrado'); await loadData();
 }
 async function deleteStatement(id) {
@@ -1555,6 +1620,8 @@ function accBalances(a) {
   const b = { ARS: a.currency === 'ARS' ? a.opening_balance : 0, USD: a.currency === 'USD' ? a.opening_balance : 0 };
   confirmed().forEach((t) => { if (t.account_id === a.id) b[t.currency] += t.kind === 'ingreso' ? t.amount : -t.amount; });
   S.reimb.forEach((r) => { if (r.account_id === a.id) b[r.currency] += r.amount; });
+  // pagos de resumenes de tarjeta hechos desde esta cuenta (bajan el saldo, no son gasto)
+  if (a.currency === 'ARS') S.stmts.forEach((x) => { if (x.paid_on && x.paid_account_id === a.id) b.ARS -= Number(x.paid_ars) || 0; });
   S.transfers.forEach((x) => { if (x.from_account_id === a.id) b[a.currency] -= x.amount_out; if (x.to_account_id === a.id) b[a.currency] += x.amount_in; });
   b.ARS = Math.round(b.ARS * 100) / 100; b.USD = Math.round(b.USD * 100) / 100;
   return b;
@@ -2135,9 +2202,9 @@ function bindEvents() {
     else if (t.dataset.arch) { const [table, id] = t.dataset.arch.split(':'); guard(() => toggleArchive(table, id)); }
     else if (t.dataset.switch) guard(() => switchWorkspace(t.dataset.switch));
   });
-  document.addEventListener('input', (e) => { const x = e.target.closest('[data-fx="name"],[data-fx="rate"]'); if (x && S.stm) onFxChange(x); });
+  document.addEventListener('input', (e) => { const x = e.target.closest('[data-fx="name"],[data-fxg="usd"],[data-fxg="payer"]'); if (x && S.stm) onFxChange(x); });
   document.addEventListener('change', (e) => {
-    const fxe = e.target.closest('[data-fx]'); if (fxe && S.stm) { onFxChange(fxe); return; }
+    const fxe = e.target.closest('[data-fx],[data-fxg]'); if (fxe && S.stm) { onFxChange(fxe); return; }
     const po = e.target.closest('[data-payopt]');
     if (po) { const x = S.stmts.find((y) => y.id === po.dataset.payopt); const o = x && payOptions(x).find((z) => z[0] === po.value); const inp = document.querySelector(`[data-payamt="${po.dataset.payopt}"]`);
       if (o && inp) { inp.value = o[2]; inp.readOnly = po.value !== 'otro'; if (po.value === 'otro') inp.focus(); } return; }
