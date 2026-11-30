@@ -1,6 +1,6 @@
 /* =====================================================================
-   Lector de resumenes de tarjeta (Santander Visa / American Express).
-   Sin dependencias: recibe las FILAS de texto de un PDF y devuelve los datos.
+   Lector de resumenes de tarjeta (Santander Visa / American Express), en PDF o en Excel.
+   Sin dependencias: recibe las FILAS de texto de un PDF (o las celdas del Excel) y devuelve los datos.
    Si el banco cambia el formato, falla con avisos (no inventa datos).
    ===================================================================== */
 (function (root) {
@@ -90,6 +90,83 @@
     out.ok = out.warnings.length === 0;
     return out;
   }
-  root.StatementParser = { parseStatementRows, clusterRows };
+
+  /* ---- Resumen en Excel (el que baja el homebanking como «Último resumen») ----
+     Recibe las filas como listas de celdas de texto. Busca los datos por contenido y no por columna,
+     asi aguanta que el banco corra una columna. Devuelve la misma estructura que parseStatementRows. */
+  function parseStatementSheet(grid) {
+    const out = {
+      brand: null, last4: null, closed_on: null, due_on: null,
+      total_ars: null, total_usd: 0, min_ars: null,
+      subtotal_ars: null, subtotal_usd: null, consumos_ars: 0, consumos_usd: 0,
+      cuotas: [], lines: [], taxes_ars: 0, rg5617_ars: 0, tax_lines: [], other_lines: [], warnings: []
+    };
+    const isoFull = (d) => `${d.slice(6, 10)}-${d.slice(3, 5)}-${d.slice(0, 2)}`;
+    const RE_DATE = /^\d\d\/\d\d\/\d{4}$/;
+    const RE_MONEY = new RegExp(`^(-?)\\s*(U\\$S|\\$)\\s*(-?)(${AMT})$`);
+    const money = (c) => { const m = String(c).trim().match(RE_MONEY); return m ? { cur: m[2] === '$' ? 'ARS' : 'USD', v: ((m[1] || m[3]) ? -1 : 1) * num(m[4]) } : null; };
+    let section = ''; let lastDate = null; let next = ''; let seenCard = false;
+    grid.forEach((row0) => {
+      const row = row0.map((c) => String(c == null ? '' : c).trim());
+      const cells = row.filter((c) => c !== '');
+      if (!cells.length) return;
+      const t = cells[0]; let m;
+      if (/^Aviso importante/i.test(t)) { section = 'end'; return; }
+      if (!out.brand && (m = t.match(/^Tarjeta\s+(Visa|American Express)/i))) {
+        out.brand = /visa/i.test(m[1]) ? 'Visa' : 'Amex'; const l4 = t.match(/terminada en (\d{4})/i); if (l4) out.last4 = l4[1]; seenCard = true; return;
+      }
+      if (/^Fecha de cierre/i.test(t)) { next = 'dates'; return; }
+      if (next === 'dates') { next = ''; const ds = cells.filter((c) => RE_DATE.test(c)); if (ds.length >= 2) { out.closed_on = isoFull(ds[0]); out.due_on = isoFull(ds[1]); } return; }
+      if (/^Total a pagar/i.test(t)) { next = 'total'; return; }
+      if (next === 'total') { next = ''; cells.forEach((c) => { const x = money(c); if (x) { if (x.cur === 'ARS') out.total_ars = x.v; else out.total_usd = x.v; } }); return; }
+      if (/^M[ií]nimo a pagar/i.test(t)) { next = 'min'; return; }
+      if (next === 'min') { next = ''; const x = cells.map(money).find((y) => y && y.cur === 'ARS'); if (x) out.min_ars = x.v; return; }
+      if (/^Pago de tarjeta y devoluciones/i.test(t)) { section = 'prev'; return; }
+      if (/^(Tarjeta de|Adicional de)\b.* - .*terminada en \d{4}/i.test(t)) { section = 'mov'; return; }
+      if (/^Total de .*terminada en/i.test(t)) {
+        const ms = cells.slice(1).map(money).filter(Boolean);
+        ms.forEach((x) => { if (x.cur === 'ARS') out.subtotal_ars = (out.subtotal_ars || 0) + x.v; else out.subtotal_usd = (out.subtotal_usd || 0) + x.v; });
+        if (out.subtotal_usd == null) out.subtotal_usd = 0;
+        section = 'after'; return;
+      }
+      if (/^Otros conceptos/i.test(t)) { section = 'tax'; return; }
+      if (section === 'mov') {
+        if (/^Fecha$/i.test(t)) return;
+        const date = RE_DATE.test(cells[0]) ? isoFull(cells[0]) : null;
+        const mi = cells.findIndex((c, i) => i >= (date ? 2 : 1) && money(c));
+        if (mi < 0) { out.warnings.push(`No pude leer esta línea de compras: «${cells.join(' | ')}»`); return; }
+        const mv = money(cells[mi]); const descr = cells[date ? 1 : 0];
+        if (date) lastDate = date;
+        const cq = cells.slice(1, mi).map((c) => c.match(/^(\d{1,2}) de (\d{1,2})$/)).find(Boolean);
+        const d = date || lastDate; const cur = mv.cur;
+        if (cur === 'ARS') out.consumos_ars += mv.v; else out.consumos_usd += mv.v;
+        out.lines.push({ date: d, description: descr, amount: mv.v, currency: cur, cuota: !!cq, ref: '' });
+        if (cq) {
+          if (cur !== 'ARS') out.warnings.push(`La cuota «${descr}» está en dólares: por ahora no se carga como plan.`);
+          else out.cuotas.push({ description: descr, from_no: +cq[1], installments: +cq[2], amount: mv.v, date: d });
+        }
+      } else if (section === 'tax') {
+        if (/^Descripci[oó]n$/i.test(t)) return;
+        const x = money(cells[cells.length - 1]);
+        if (!x || cells.length < 2) { out.warnings.push(`No pude leer esta línea de impuestos: «${cells.join(' | ')}»`); return; }
+        const name = t;
+        if (RE_TAXNAME.test(name) && !RE_NOTTAX.test(name)) { out.tax_lines.push({ name, amount: x.v }); if (x.v > 0) out.taxes_ars += x.v; if (/rg\s?5617/i.test(name)) out.rg5617_ars += x.v; }
+        else out.other_lines.push({ name, amount: x.v });
+      }
+    });
+    const r2 = (n) => Math.round(n * 100) / 100;
+    out.consumos_ars = r2(out.consumos_ars); out.consumos_usd = r2(out.consumos_usd); out.taxes_ars = r2(out.taxes_ars); out.rg5617_ars = r2(out.rg5617_ars);
+    if (!seenCard || !out.brand) out.warnings.push('No reconocí el emisor del resumen (se esperaba Santander Visa o American Express).');
+    if (!out.due_on || !out.closed_on) out.warnings.push('No encontré las fechas de cierre y vencimiento.');
+    if (out.total_ars == null) out.warnings.push('No encontré el total a pagar.');
+    if (out.subtotal_ars == null) out.warnings.push('No encontré el subtotal de compras para verificar la lectura.');
+    else {
+      if (Math.abs(out.consumos_ars - out.subtotal_ars) > 0.01) out.warnings.push(`Las compras en pesos que leí (${out.consumos_ars}) no suman el subtotal del resumen (${out.subtotal_ars}).`);
+      if (Math.abs(out.consumos_usd - out.subtotal_usd) > 0.01) out.warnings.push(`Las compras en dólares que leí (${out.consumos_usd}) no suman el subtotal del resumen (${out.subtotal_usd}).`);
+    }
+    out.ok = out.warnings.length === 0;
+    return out;
+  }
+  root.StatementParser = { parseStatementRows, parseStatementSheet, clusterRows };
   if (typeof module !== 'undefined') module.exports = root.StatementParser;
 })(typeof window !== 'undefined' ? window : globalThis);
