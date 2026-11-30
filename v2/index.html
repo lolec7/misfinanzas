@@ -508,8 +508,8 @@ body{background:linear-gradient(180deg,#f3f6fc 0,#e9eff8 100%) fixed}
 
       <div class="panel" style="margin-bottom:1rem">
         <div class="page-title" style="font-size:14px;margin-bottom:.5rem">Cargar resumen de tarjeta</div>
-        <p class="hint" style="margin-bottom:.6rem">Elegí el PDF del resumen (Santander Visa o American Express). Se lee en tu dispositivo; te muestro lo que encontré y, si confirmás, lo guardo en el archivo.</p>
-        <label class="btn btn-primary" style="cursor:pointer"><i class="ti ti-file-upload"></i>Elegir PDF<input type="file" id="q-file" accept="application/pdf,.pdf" class="hidden"></label>
+        <p class="hint" style="margin-bottom:.6rem">Elegí el resumen en PDF o en Excel (.xlsx), de Santander Visa o American Express. Se lee en tu dispositivo; te muestro lo que encontré y, si confirmás, lo guardo en el archivo.</p>
+        <label class="btn btn-primary" style="cursor:pointer"><i class="ti ti-file-upload"></i>Elegir PDF o Excel<input type="file" id="q-file" accept="application/pdf,.pdf,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="hidden"></label>
         <div id="q-preview" style="margin-top:.8rem"></div>
       </div>
       <div id="q-pending"></div>
@@ -1323,7 +1323,7 @@ const loadScriptOnce = (src, check) => new Promise((res, rej) => {
   document.head.appendChild(el);
 });
 async function loadPdfLibs() {
-  await loadScriptOnce('lib/statement.js?v=2', () => window.StatementParser);
+  await loadScriptOnce('lib/statement.js?v=3', () => window.StatementParser);
   await loadScriptOnce('lib/pdf.min.js?v=1', () => window.pdfjsLib);
   window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js?v=1';
 }
@@ -1339,6 +1339,15 @@ async function pdfToRows(file) {
   }
   return rows;
 }
+const isXlsx = (f) => /\.xlsx$/i.test(f.name || '');
+async function xlsxToGrid(file) {
+  await loadPdfLibs();
+  await loadScriptOnce('lib/xlsx.mini.min.js?v=1', () => window.XLSX);
+  let wb;
+  try { wb = window.XLSX.read(await file.arrayBuffer(), { type: 'array' }); } catch (e) { throw new Error('No pude abrir ese Excel.'); }
+  const ws = wb.Sheets[wb.SheetNames[0]]; if (!ws) throw new Error('El Excel está vacío.');
+  return window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+}
 const fmtDmy = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(2, 4)}` : '');
 const cardName = (id) => (S.cards.find((c) => c.id === id) || {}).name || 'Tarjeta';
 function guessCardId(brand) {
@@ -1349,12 +1358,13 @@ function guessCardId(brand) {
 async function onStatementFile(file) {
   const box = $('#q-preview'); S.stm = null;
   if (!file) { box.innerHTML = ''; return; }
-  if (file.size > 10 * 1024 * 1024) throw new Error('El PDF pesa más de 10 MB');
+  if (file.size > 10 * 1024 * 1024) throw new Error('El archivo pesa más de 10 MB');
   box.innerHTML = '<p class="hint">Leyendo el resumen…</p>';
   try {
-    const rows = await pdfToRows(file);
-    const r = window.StatementParser.parseStatementRows(rows);
-    S.stm = { file, r };
+    let r;
+    if (isXlsx(file)) { const grid = await xlsxToGrid(file); r = window.StatementParser.parseStatementSheet(grid); }
+    else { const rows = await pdfToRows(file); r = window.StatementParser.parseStatementRows(rows); }
+    S.stm = { file, r, xlsx: isXlsx(file) };
     renderStatementPreview();
   } catch (e) { box.innerHTML = ''; throw e; }
 }
@@ -1539,9 +1549,10 @@ async function saveStatement() {
       msg += ` Compras: ${parts.join(', ') || 'nada para cargar'}${w ? ` (${w} de la empresa, a reintegrar)` : ''}.`;
     } catch (e) { msg += ` Pero NO se cargaron las compras (${e.message || e}). ¿Corriste sql/13? Podés volver a subir el mismo PDF: no duplica.`; }
   }
-  // PDF al archivo privado (si falla, los datos ya quedaron guardados)
+  // PDF al archivo privado (si falla, los datos ya quedaron guardados). El Excel no se archiva: el bucket solo acepta PDF.
   const path = `${S.ws.id}/${card}/${r.due_on}.pdf`;
-  try {
+  if (st.xlsx) msg += ' (Excel: no se archiva el archivo, solo los datos).';
+  else try {
     const up = await sb.storage.from('statements').upload(path, st.file, { contentType: 'application/pdf', upsert: false });
     if (up.error && !/exist|duplicate/i.test(up.error.message || '')) throw up.error;
     must(await sb.from('card_statements').update({ pdf_path: path }).eq('id', saved.id));
