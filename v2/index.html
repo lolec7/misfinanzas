@@ -470,7 +470,7 @@ body{background:linear-gradient(180deg,#f3f6fc 0,#e9eff8 100%) fixed}
           <div class="fg" id="g-acc"><label for="f-acc" id="l-acc">Cuenta</label><select id="f-acc"></select></div>
           <div class="fg full" id="g-reimb">
             <label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:14px"><input type="checkbox" id="f-reimb" style="width:auto"> Me lo va a reintegrar otra persona o empresa</label>
-            <input id="f-payer" class="hidden" maxlength="60" placeholder="¿Quién? Ej: Empleador" style="margin-top:6px"></div>
+            <input id="f-payer" class="hidden" maxlength="60" placeholder="¿Quién? Ej: Trabajo" style="margin-top:6px"></div>
           <div class="fg full"><label for="f-desc">Descripción / comercio</label><input id="f-desc" maxlength="120" placeholder="Ej: Carrefour, Netflix, Sueldo…" autocomplete="off"></div>
           <div class="fg full"><label for="f-tags">Etiquetas (separadas por coma)</label><input id="f-tags" maxlength="120" placeholder="Ej: vacaciones, regalo"></div>
           <div class="fg full"><label for="f-notes">Notas</label><textarea id="f-notes" maxlength="400" placeholder="Opcional…"></textarea></div>
@@ -1027,7 +1027,7 @@ async function saveTx() {
     fxSrc = $('#f-fxsrc').value;
   }
   const gasto = S.tipo === 'gasto'; const medio = gasto ? $('#f-medio').value : null;
-  const reimb = gasto && $('#f-reimb').checked; const payer = $('#f-payer').value.trim() || 'Empleador';
+  const reimb = gasto && $('#f-reimb').checked; const payer = $('#f-payer').value.trim() || 'Trabajo';
   if (reimb) localStorage.setItem('mf_payer', payer);
   const row = {
     workspace_id: S.ws.id, kind: S.tipo, status: 'confirmado', occurred_on: date, amount, currency: cur,
@@ -1368,7 +1368,7 @@ async function onStatementFile(file) {
     renderStatementPreview();
   } catch (e) { box.innerHTML = ''; throw e; }
 }
-/* ---- Cargar las compras de un resumen (tuyas, fijas o de la empresa) -------------------------
+/* ---- Cargar las compras de un resumen (tuyas, fijas o del trabajo) -------------------------
    Solo compras sin cuota y positivas (las cuotas ya se cargan como plan) + una linea con los
    impuestos y cargos del resumen. Cada compra tildada crea un gasto de tarjeta (credito) con la fecha
    de la compra o, si ya lo tenias cargado y decis "es el mismo", solo lo actualiza. El estado vive en
@@ -1403,7 +1403,7 @@ function stmLoaded(l, cardId) {
 }
 function stmPayerDefault() {
   const c = {}; S.txs.forEach((t) => { if (t.reimbursable_by) c[t.reimbursable_by] = (c[t.reimbursable_by] || 0) + 1; });
-  return Object.keys(c).sort((a, b) => c[b] - c[a])[0] || 'Willies';
+  return Object.keys(c).sort((a, b) => c[b] - c[a])[0] || 'Trabajo';
 }
 function stmInit(st) {
   if (!st.usd) st.usd = { rate: '', auto: false, autoVal: '', tried: false };
@@ -1438,22 +1438,22 @@ function fxPickerHtml() {
         <div><label>¿De quién es?</label><select data-fx="type" data-i="${l.i}">
           <option value="variable"${f.type === 'variable' ? ' selected' : ''}>Mío · variable</option>
           <option value="fijo"${f.type === 'fijo' ? ' selected' : ''}>Mío · fijo (se repite todos los meses)</option>
-          <option value="willies"${f.type === 'willies' ? ' selected' : ''}>De la empresa (a reintegrar)</option></select></div>
+          <option value="willies"${f.type === 'willies' ? ' selected' : ''}>Trabajo (a reintegrar)</option></select></div>
         ${m ? `<div class="fx-match"><b>Ya tenés cargado «${esc(m.description)}»</b> (${fmtDmy(m.occurred_on)}, mismo monto).
           <label><input type="radio" name="fxm${l.i}" data-fx="mode" data-i="${l.i}" value="same"${f.mode !== 'new' ? ' checked' : ''}> Es el mismo: solo actualizarlo</label>
           <label><input type="radio" name="fxm${l.i}" data-fx="mode" data-i="${l.i}" value="new"${f.mode === 'new' ? ' checked' : ''}> Es otro: crear uno nuevo</label></div>` : ''}
       </div>`;
     }
     return `<div class="fx-row${done ? ' off' : ''}"><label class="fx-main"><input type="checkbox" data-fx="on" data-i="${l.i}"${f.on && !done ? ' checked' : ''}${done ? ' disabled' : ''}>
-      <span class="fx-t">${esc(l.description)}<br><span class="hint">${fmtDmy(l.date)}${l.tax ? ' · suma de impuestos, percepciones e intereses' : ''}${done ? ' · ya cargado' : ''}${f.on && !done && f.type === 'willies' ? ' · de la empresa' : ''}</span></span><span class="fx-a">${amt}</span></label>${det}</div>`;
+      <span class="fx-t">${esc(l.description)}<br><span class="hint">${fmtDmy(l.date)}${l.tax ? ' · suma de impuestos, percepciones e intereses' : ''}${done ? ' · ya cargado' : ''}${f.on && !done && f.type === 'willies' ? ' · trabajo' : ''}</span></span><span class="fx-a">${amt}</span></label>${det}</div>`;
   }).join('');
   const sumW = nW.reduce((a, l) => a + (l.currency === 'ARS' ? l.amount : 0), 0);
   return `<details class="fx-pick"${st.fxOpen || sel.length ? ' open' : ''}><summary>Cargar compras del resumen (${cand.length})${sel.length ? ` · ${sel.length} elegida(s)` : ''}</summary>
-    <p class="hint" style="margin:0 0 .4rem">Tildá las compras que querés cargar como gasto (con la fecha en que las hiciste). Las cuotas no aparecen acá: ya se cargan solas. Si una es de la empresa, elegí «De la empresa» y queda para reintegrar.</p>
-    <div class="fx-bar"><label><input type="checkbox" data-fxg="all"${free.length && sel.length === free.length ? ' checked' : ''}${free.length ? '' : ' disabled'}> Elegir todas</label>${nW.length ? `<span class="hint">${nW.length} de la empresa${sumW ? ` · ${fmtN(sumW)}` : ''}</span>` : ''}</div>
+    <p class="hint" style="margin:0 0 .4rem">Tildá las compras que querés cargar como gasto (con la fecha en que las hiciste). Las cuotas no aparecen acá: ya se cargan solas. Si una es del trabajo, elegí «Trabajo (a reintegrar)» y queda para reintegrar.</p>
+    <div class="fx-bar"><label><input type="checkbox" data-fxg="all"${free.length && sel.length === free.length ? ' checked' : ''}${free.length ? '' : ' disabled'}> Elegir todas</label>${nW.length ? `<span class="hint">${nW.length} del trabajo${sumW ? ` · ${fmtN(sumW)}` : ''}</span>` : ''}</div>
     ${anyUsd ? `<div class="fx-det" style="margin:.2rem 0 .4rem"><div><label for="fx-usd">Cotización del dólar (ARS por USD) para las compras en dólares</label><input type="text" inputmode="decimal" id="fx-usd" data-fxg="usd" value="${esc(st.usd.rate)}" placeholder="${st.usd.tried ? 'Cargala a mano' : 'Consultando MEP…'}">
       <div class="hint">El resumen no la trae. ${st.usd.auto ? 'Está el MEP de hoy. ' : ''}Si ya pagaste, la que usó el banco es (monto pagado − total en pesos) ÷ USD del resumen.</div></div></div>` : ''}
-    ${nW.length ? `<div class="fx-det" style="margin:.2rem 0 .4rem"><div><label for="fx-payer">Empresa que reintegra</label><input type="text" id="fx-payer" maxlength="60" data-fxg="payer" value="${esc(st.payer)}"></div></div>` : ''}
+    ${nW.length ? `<div class="fx-det" style="margin:.2rem 0 .4rem"><div><label for="fx-payer">Quién reintegra</label><input type="text" id="fx-payer" maxlength="60" data-fxg="payer" value="${esc(st.payer)}"></div></div>` : ''}
     ${rows}</details>`;
 }
 function renderFxPicker() { const b = $('#q-fxpick'); if (b && S.stm) b.innerHTML = fxPickerHtml(); }
@@ -1497,10 +1497,11 @@ function collectLines(cardId) {
       if (!(rate > 0)) throw new Error('Falta la cotización del dólar para las compras en dólares');
     }
     const payer = st.payer.trim();
-    if (f.type === 'willies' && !payer) throw new Error('Poné el nombre de la empresa que reintegra');
+    if (f.type === 'willies' && !payer) throw new Error('Poné quién reintegra (ej: Trabajo)');
     const m = stmMatch(l, cardId);
+    const trab = f.type === 'willies' ? S.cats.find((c) => c.kind === 'gasto' && !c.archived && normS(c.name) === 'trabajo') : null; // «Trabajo» = a reintegrar
     out.push({ date: l.date, description: name, src: l.tax ? 'Impuestos y cargos del resumen' : l.description, amount: l.amount, currency: l.currency, fx_rate: rate,
-      fx_source: l.currency === 'USD' ? (st.usd.auto ? 'bolsa' : 'manual') : null, category_id: f.cat || null, n: l.n,
+      fx_source: l.currency === 'USD' ? (st.usd.auto ? 'bolsa' : 'manual') : null, category_id: (trab ? trab.id : f.cat) || null, n: l.n,
       expense_type: f.type === 'fijo' ? 'fijo' : 'variable', reimbursable_by: f.type === 'willies' ? payer : null, link_tx: m && f.mode !== 'new' ? m.id : null });
   });
   return out;
@@ -1546,7 +1547,7 @@ async function saveStatement() {
       if (fr.linked) parts.push(`${fr.linked} actualizada(s)`);
       if (fr.duplicate) parts.push(`${fr.duplicate} ya estaba(n) cargada(s)`);
       const w = lines.filter((x) => x.reimbursable_by).length;
-      msg += ` Compras: ${parts.join(', ') || 'nada para cargar'}${w ? ` (${w} de la empresa, a reintegrar)` : ''}.`;
+      msg += ` Compras: ${parts.join(', ') || 'nada para cargar'}${w ? ` (${w} del trabajo, a reintegrar)` : ''}.`;
     } catch (e) { msg += ` Pero NO se cargaron las compras (${e.message || e}). ¿Corriste sql/13? Podés volver a subir el mismo PDF: no duplica.`; }
   }
   // PDF al archivo privado (si falla, los datos ya quedaron guardados). El Excel no se archiva: el bucket solo acepta PDF.
@@ -1571,6 +1572,10 @@ function payAccOptions() {
   const def = (list.find((a) => a.kind === 'banco') || list[0] || {}).id;
   return list.map((a) => `<option value="${a.id}"${a.id === def ? ' selected' : ''}>${esc(a.name)}</option>`).join('') + '<option value="">Ninguna (no descontar de ninguna cuenta)</option>';
 }
+function payUsdAccOptions() {
+  const list = S.accounts.filter((a) => !a.archived && a.currency === 'USD');
+  return '<option value="">Ninguna (no descontar de ninguna cuenta)</option>' + list.map((a, i) => `<option value="${a.id}"${i === 0 ? ' selected' : ''}>${esc(a.name)}</option>`).join('');
+}
 function payOptions(x) {
   const total = Number(x.total_ars), rg = Number(x.rg5617_ars) || 0, usd = Number(x.total_usd) || 0; const o = [];
   o.push(['total', `Total del resumen · ${fmtN(total)}`, total]);
@@ -1587,6 +1592,7 @@ function renderStatements() {
       <div class="fg"><label>¿Cómo lo pagás?</label><select data-payopt="${x.id}">${opts.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('')}</select></div>
       ${opts.length > 2 ? `<p class="hint" style="margin:-.2rem 0 .5rem">«Sin RG 5617»: pagás en pesos el total menos la percepción de ${fmtN(x.rg5617_ars)} y los USD ${Number(x.total_usd).toLocaleString('es-AR', { minimumFractionDigits: 2 })} con dólares. Si el banco igual la cobra, aparece como saldo en el próximo resumen.</p>` : ''}
       <div class="fg"><label>¿De qué cuenta salió la plata?</label><select data-payacc="${x.id}">${payAccOptions()}</select></div>
+      ${opts.length > 2 && S.accounts.some((a) => !a.archived && a.currency === 'USD') ? `<div class="fg"><label>Si elegís «Sin RG 5617»: ¿de qué cuenta en dólares salieron los USD?</label><select data-payusd="${x.id}">${payUsdAccOptions()}</select></div>` : ''}
       <div class="add-row" style="margin-bottom:.4rem"><div class="fg"><label>Monto en pesos</label><input type="number" inputmode="decimal" step="0.01" min="0" data-payamt="${x.id}" value="${opts[0][2]}" readonly></div>
         <div class="fg"><label>Fecha de pago</label><input type="date" data-paydate="${x.id}" value="${localDate()}"></div></div>
       <div style="display:flex;gap:.5rem;flex-wrap:wrap"><button class="btn btn-primary btn-sm" data-paygo="${x.id}"><i class="ti ti-check"></i>Registrar pago</button>${pdfBtn(x)}
@@ -1612,13 +1618,15 @@ async function payStatement(id) {
   const date = document.querySelector(`[data-paydate="${id}"]`).value;
   if (!(amt >= 0)) throw new Error('Cargá el monto pagado'); if (!date) throw new Error('Falta la fecha de pago');
   const usd = optV === 'sin5617' ? Number(x.total_usd) : null;
+  const usdSel = document.querySelector(`[data-payusd="${id}"]`); const usdAccId = usd && usdSel && usdSel.value ? usdSel.value : null;
   const accSel = document.querySelector(`[data-payacc="${id}"]`); const accId = accSel && accSel.value ? accSel.value : null; const acc = accId ? accById(accId) : null;
-  if (!confirm(`¿Registrar pago de $${fmtN(amt)}${usd ? ' + USD ' + usd : ''} del resumen de ${cardName(x.card_id)} (vence ${fmtDmy(x.due_on)})?\n${acc ? `Se descuenta de ${acc.name}.` : 'No se descuenta de ninguna cuenta.'}`)) return;
+  if (!confirm(`¿Registrar pago de $${fmtN(amt)}${usd ? ' + USD ' + usd : ''} del resumen de ${cardName(x.card_id)} (vence ${fmtDmy(x.due_on)})?\n${acc ? `Se descuenta de ${acc.name}.` : 'No se descuenta de ninguna cuenta.'}${usd ? (usdAccId ? `\nLos USD salen de ${accById(usdAccId).name}.` : '\nLos USD no se descuentan de ninguna cuenta.') : ''}`)) return;
   const args = { p_workspace: S.ws.id, p_card: x.card_id, p_due: x.due_on, p_paid_on: date, p_paid_ars: amt, p_paid_usd: usd };
   if (accId) args.p_account = accId;
+  if (usdAccId) args.p_usd_account = usdAccId;
   let r;
   try { r = must(await sb.rpc('register_card_payment', args)); }
-  catch (e) { if (accId && /p_account|Could not find the function|schema cache/i.test(e.message || '')) throw new Error('Falta correr sql/13 en Supabase para poder descontar el pago de una cuenta. No se registró nada.'); throw e; }
+  catch (e) { if ((accId || usdAccId) && /p_account|p_usd_account|Could not find the function|schema cache/i.test(e.message || '')) throw new Error(`Falta correr sql/${usdAccId ? '15' : '13'} en Supabase para poder descontar el pago de una cuenta. No se registró nada.`); throw e; }
   toast(r.message || 'Pago registrado'); await loadData();
 }
 async function deleteStatement(id) {
@@ -1671,6 +1679,8 @@ function accBalances(a) {
   S.reimb.forEach((r) => { if (r.account_id === a.id) b[r.currency] += r.amount; });
   // pagos de resumenes de tarjeta hechos desde esta cuenta (bajan el saldo, no son gasto)
   if (a.currency === 'ARS') S.stmts.forEach((x) => { if (x.paid_on && x.paid_account_id === a.id) b.ARS -= Number(x.paid_ars) || 0; });
+  // dolares que pagaron un resumen: bajan la cuenta en USD (tampoco son gasto)
+  if (a.currency === 'USD') S.stmts.forEach((x) => { if (x.paid_on && x.paid_usd_account_id === a.id) b.USD -= Number(x.paid_usd) || 0; });
   S.transfers.forEach((x) => { if (x.from_account_id === a.id) b[a.currency] -= x.amount_out; if (x.to_account_id === a.id) b[a.currency] += x.amount_in; });
   b.ARS = Math.round(b.ARS * 100) / 100; b.USD = Math.round(b.USD * 100) / 100;
   return b;
@@ -1962,7 +1972,7 @@ async function syncSheet() {
     const row = {
       id: r.id, fila: r.fila, include: true, date, concept: String(r.concepto || ''), amount, cur: usd ? 'USD' : 'ARS',
       fx: '', fxSrc: '', kind: cat ? cat.kind : 'gasto', cat: cat ? cat.id : '', catName: r.categoria || '', med, medName: r.medio || '', forma,
-      reimb: !!normS(r.reintegra) && !/^(no|0|false|n)$/.test(normS(r.reintegra)), payer: localStorage.getItem('mf_payer') || 'Empleador'
+      reimb: !!normS(r.reintegra) && !/^(no|0|false|n)$/.test(normS(r.reintegra)), payer: localStorage.getItem('mf_payer') || 'Trabajo'
     };
     if (usd) {
       const c = parseAmount(r.cotizacion);
@@ -2175,7 +2185,10 @@ function bindEvents() {
   $('#f-sub').onchange = () => { S.subTouched = true; $('#f-subhint').textContent = ''; };
   $('#f-fxsrc').onchange = () => { localStorage.setItem('mf_fxsrc', $('#f-fxsrc').value); refreshFx(); };
   $('#btn-clear').onclick = () => (S.editId ? cancelEdit() : clearForm());
-  $('#f-reimb').onchange = () => { const on = $('#f-reimb').checked; $('#f-payer').classList.toggle('hidden', !on); if (on && !$('#f-payer').value) $('#f-payer').value = localStorage.getItem('mf_payer') || 'Empleador'; };
+  $('#f-cat').onchange = () => { // categoria «Trabajo» = gasto a reintegrar
+    const c = catById($('#f-cat').value); if (c && c.kind === 'gasto' && normS(c.name) === 'trabajo' && !$('#f-reimb').checked) { $('#f-reimb').checked = true; $('#f-reimb').onchange(); }
+  };
+  $('#f-reimb').onchange = () => { const on = $('#f-reimb').checked; $('#f-payer').classList.toggle('hidden', !on); if (on && !$('#f-payer').value) $('#f-payer').value = localStorage.getItem('mf_payer') || 'Trabajo'; };
   $('#btn-save').onclick = (e) => guard(saveTx, e.currentTarget);
   $('#btn-csv').onclick = exportCsv;
   $('#btn-budget').onclick = (e) => guard(saveBudget, e.currentTarget);
