@@ -258,7 +258,11 @@ body{background:linear-gradient(180deg,#f3f6fc 0,#e9eff8 100%) fixed}
 .donut-center b{font-size:18px;font-family:'DM Mono',monospace;letter-spacing:-.4px}
 .donut-center span{font-size:11px;color:var(--text3)}
 .legend2{flex:1;min-width:140px;display:flex;flex-direction:column;gap:.5rem}
-.lg-row{display:flex;align-items:center;gap:.5rem;font-size:13px}
+.lg-row{display:flex;align-items:center;gap:.5rem;font-size:13px;cursor:pointer;border-radius:8px;padding:2px 4px;margin:0 -4px}
+.lg-row:hover{background:var(--surface2,#f1f4fa)}
+.lg-row.on{background:var(--surface2,#eef2fb);font-weight:600}
+.catdet{margin-top:.9rem;border-top:0.5px solid var(--border);padding-top:.7rem}
+.catdet-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:.3rem;font-size:13px}
 .lg-row i{width:10px;height:10px;border-radius:50%;flex:none}
 .lg-row .lg-n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lg-row b{font-family:'DM Mono',monospace;font-weight:500;font-size:12.5px}
@@ -411,7 +415,8 @@ body{background:linear-gradient(180deg,#f3f6fc 0,#e9eff8 100%) fixed}
       <div class="charts">
         <div class="chart-card"><div class="sect-head"><div class="sect-title"><span class="sect-ico"><i class="ti ti-chart-pie"></i></span>Gastos por categoría</div></div>
           <div class="donut-wrap"><div class="donut-cv"><canvas id="ch-cat" role="img" aria-label="Gastos por categoría del mes"></canvas><div class="donut-center" id="r-donut"></div></div>
-            <div class="legend2" id="r-legend"></div></div></div>
+            <div class="legend2" id="r-legend"></div></div>
+          <div id="r-catdet"></div></div>
         <div class="chart-card"><div class="sect-head"><div class="sect-title"><span class="sect-ico"><i class="ti ti-chart-bar"></i></span>Ingresos vs gastos</div></div>
           <div style="position:relative;height:200px"><canvas id="ch-bar" role="img" aria-label="Ingresos y gastos de los últimos meses"></canvas></div></div>
         <div class="chart-card full"><div class="sect-head"><div class="sect-title"><span class="sect-ico"><i class="ti ti-trending-up"></i></span>Balance mensual</div></div>
@@ -864,6 +869,21 @@ function renderResumen() {
   drawCharts(mes, gas);
 }
 
+function renderCatDet() {
+  const box = $('#r-catdet'); if (!box) return;
+  const d = S.catDet && S.catDet[S.catOpen];
+  if (!d) { box.innerHTML = ''; $$('#r-legend .lg-row').forEach((r) => r.classList.remove('on')); return; }
+  $$('#r-legend .lg-row').forEach((r) => r.classList.toggle('on', r.dataset.catdet === S.catOpen));
+  box.innerHTML = `<div class="catdet"><div class="catdet-h"><b>${esc(d.name)}</b><span>${d.txs.length} movimiento${d.txs.length === 1 ? '' : 's'} · <b>${kMoney(d.total)}</b></span></div>` +
+    d.txs.map((t) => `<div class="tx" style="padding:.5rem 0">
+      <div class="tx-date">${t.occurred_on.slice(8, 10)}/${t.occurred_on.slice(5, 7)}</div>
+      <div class="tx-main"><div class="tx-desc">${esc(t.description) || 'Sin descripción'}</div>
+        ${d.grouped ? `<div class="tx-meta"><span class="chip">${esc((catById(t.category_id)?.name) || 'Sin categoría')}</span></div>` : ''}</div>
+      <div class="tx-amt g">${fmtN(t.amount_ars || 0)}${t.currency === 'USD' ? `<small>USD ${fmtD(t.amount)}</small>` : ''}</div>
+      <button class="btn btn-ghost btn-xs" data-edit="${t.id}" aria-label="Editar"><i class="ti ti-pencil"></i></button></div>`).join('') + '</div>';
+}
+function toggleCatDet(k) { S.catOpen = S.catOpen === k ? null : k; renderCatDet(); }
+
 function drawCharts(mes, gas) {
   [chCat, chBar, chLine].forEach((c) => c && c.destroy()); chCat = chBar = chLine = null;
   Chart.defaults.font.family = "'DM Sans', system-ui, sans-serif";
@@ -873,16 +893,29 @@ function drawCharts(mes, gas) {
   const all = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([id, v]) => [(catById(id)?.name) || 'Sin categoría', v]);
   // las 5 mayores + "Otros" (así la leyenda y la dona siempre coinciden)
   const entries = all.length > 6 ? [...all.slice(0, 5), ['Otros', all.slice(5).reduce((s, e) => s + e[1], 0)]] : all;
+  // Movimientos de cada porción (para abrirlos al tocar la categoría). La porción "Otros" junta las categorías chicas.
+  const keyOf = (t) => t.category_id || '';
+  S.catDet = {};
+  entries.forEach((e, i) => {
+    const grouped = entries.length < all.length && i === entries.length - 1;
+    S.catDet['k' + i] = { name: e[0], total: e[1], grouped, txs: gas.filter((t) => {
+      const nm = (catById(keyOf(t))?.name) || 'Sin categoría';
+      const inTop = all.slice(0, 5).some((a) => a[0] === nm);
+      return grouped ? !inTop : nm === e[0];
+    }).sort((a, b) => (a.occurred_on < b.occurred_on ? 1 : -1)) };
+  });
   const labels = entries.map((e) => e[0]);
   const colors = labels.map((l, i) => (l === 'Otros' && all.length > 6 ? '#b6bfd1' : PALETTE[i % PALETTE.length]));
   const tot = entries.reduce((s, e) => s + e[1], 0);
   $('#r-legend').innerHTML = entries.length
-    ? entries.map((e, i) => `<div class="lg-row"><i style="background:${colors[i]}"></i><span class="lg-n">${esc(e[0])}</span><b>${Math.round((e[1] / tot) * 100)}%</b></div>`).join('')
+    ? entries.map((e, i) => `<div class="lg-row ${S.catOpen === 'k' + i ? 'on' : ''}" data-catdet="k${i}" role="button" tabindex="0" title="Ver los movimientos"><i style="background:${colors[i]}"></i><span class="lg-n">${esc(e[0])}</span><b>${Math.round((e[1] / tot) * 100)}%</b></div>`).join('')
     : '<p class="hint">Sin gastos en este mes.</p>';
   $('#r-donut').innerHTML = `<b>${kMoney(tot)}</b><span>Total</span>`;
+  if (!S.catDet[S.catOpen] || S.catDetMes !== mes) S.catOpen = null;
+  S.catDetMes = mes; renderCatDet();
   chCat = new Chart($('#ch-cat'), { type: 'doughnut',
     data: { labels: entries.length ? labels : ['Sin gastos'], datasets: [{ data: entries.length ? entries.map((e) => e[1]) : [1], backgroundColor: entries.length ? colors : ['#e6eaf2'], borderWidth: 2, borderColor: '#fff' }] },
-    options: { responsive: true, maintainAspectRatio: false, cutout: '68%', plugins: { legend: { display: false }, tooltip: { enabled: entries.length > 0, callbacks: { label: (c) => `${c.label}: $${fmtN(c.raw)}` } } } } });
+    options: { responsive: true, maintainAspectRatio: false, cutout: '68%', onClick: (_ev, els) => { if (entries.length && els.length) toggleCatDet('k' + els[0].index); }, onHover: (ev, els) => { if (ev.native) ev.native.target.style.cursor = entries.length && els.length ? 'pointer' : 'default'; }, plugins: { legend: { display: false }, tooltip: { enabled: entries.length > 0, callbacks: { label: (c) => `${c.label}: $${fmtN(c.raw)}` } } } } });
   // barras y línea: últimos 6 meses
   const ms = monthsList().slice(0, 6).reverse();
   const c = own();
@@ -2216,7 +2249,8 @@ function bindEvents() {
   $('#btn-json').onclick = () => download('misfinanzas-backup.json', JSON.stringify({ exportado: new Date().toISOString(), espacio: S.ws, categorias: S.cats, cuentas: S.accounts, tarjetas: S.cards, presupuestos: S.budgets, movimientos: S.txs, reintegros: S.reimb, transferencias: S.transfers }, null, 2), 'application/json');
   // Delegación de eventos para botones generados dinámicamente
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-del],[data-edit],[data-delbudget],[data-arch],[data-nologo],[data-viewpdf],[data-adjacc],[data-renplan],[data-paygo],[data-delstm],[data-gotab],#btn-stm-save,#btn-stm-cancel,[data-switch],[data-togtype],[data-deltransfer],[data-xfer]'); if (!t) return;
+    const t = e.target.closest('[data-del],[data-edit],[data-delbudget],[data-arch],[data-nologo],[data-viewpdf],[data-adjacc],[data-renplan],[data-paygo],[data-delstm],[data-gotab],#btn-stm-save,#btn-stm-cancel,[data-switch],[data-togtype],[data-deltransfer],[data-xfer],[data-catdet]'); if (!t) return;
+    if (t.dataset.catdet) return toggleCatDet(t.dataset.catdet);
     if (t.id === 'btn-stm-save') return guard(saveStatement, t);
     if (t.id === 'btn-stm-cancel') { S.stm = null; $('#q-file').value = ''; $('#q-preview').innerHTML = ''; return; }
     if (t.dataset.adjacc) return guard(() => adjustAccount(t.dataset.adjacc));
