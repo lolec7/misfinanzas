@@ -892,7 +892,7 @@ function drawCharts(mes, gas) {
   gas.forEach((t) => { by[t.category_id || ''] = (by[t.category_id || ''] || 0) + (t.amount_ars || 0); });
   const all = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([id, v]) => [(catById(id)?.name) || 'Sin categoría', v]);
   // las 5 mayores + "Otros" (así la leyenda y la dona siempre coinciden)
-  const entries = all.length > 6 ? [...all.slice(0, 5), ['Otros', all.slice(5).reduce((s, e) => s + e[1], 0)]] : all;
+  const entries = all.length > 6 ? [...all.slice(0, 5), ['Otras categorías', all.slice(5).reduce((s, e) => s + e[1], 0)]] : all;
   // Movimientos de cada porción (para abrirlos al tocar la categoría). La porción "Otros" junta las categorías chicas.
   const keyOf = (t) => t.category_id || '';
   S.catDet = {};
@@ -905,7 +905,7 @@ function drawCharts(mes, gas) {
     }).sort((a, b) => (a.occurred_on < b.occurred_on ? 1 : -1)) };
   });
   const labels = entries.map((e) => e[0]);
-  const colors = labels.map((l, i) => (l === 'Otros' && all.length > 6 ? '#b6bfd1' : PALETTE[i % PALETTE.length]));
+  const colors = labels.map((l, i) => (all.length > 6 && i === 5 ? '#b6bfd1' : PALETTE[i % PALETTE.length]));
   const tot = entries.reduce((s, e) => s + e[1], 0);
   $('#r-legend').innerHTML = entries.length
     ? entries.map((e, i) => `<div class="lg-row ${S.catOpen === 'k' + i ? 'on' : ''}" data-catdet="k${i}" role="button" tabindex="0" title="Ver los movimientos"><i style="background:${colors[i]}"></i><span class="lg-n">${esc(e[0])}</span><b>${Math.round((e[1] / tot) * 100)}%</b></div>`).join('')
