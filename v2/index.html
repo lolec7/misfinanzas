@@ -262,6 +262,11 @@ body{background:linear-gradient(180deg,#f3f6fc 0,#e9eff8 100%) fixed}
 .lg-row:hover{background:var(--surface2,#f1f4fa)}
 .lg-row.on{background:var(--surface2,#eef2fb);font-weight:600}
 .catdet{margin-top:.9rem;border-top:0.5px solid var(--border);padding-top:.7rem}
+.catsub-h{display:flex;align-items:center;gap:.5rem;padding:.55rem .25rem;font-size:13px;cursor:pointer;border-bottom:0.5px solid var(--border)}
+.catsub-h small{color:var(--text3);font-size:11px}
+.catsub-h b{font-family:'DM Mono',monospace;font-weight:500;font-size:12.5px}
+.catsub-h.on{font-weight:600}
+.catsub-b{padding-left:1rem}
 .catdet-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:.3rem;font-size:13px}
 .lg-row i{width:10px;height:10px;border-radius:50%;flex:none}
 .lg-row .lg-n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -874,15 +879,25 @@ function renderCatDet() {
   const d = S.catDet && S.catDet[S.catOpen];
   if (!d) { box.innerHTML = ''; $$('#r-legend .lg-row').forEach((r) => r.classList.remove('on')); return; }
   $$('#r-legend .lg-row').forEach((r) => r.classList.toggle('on', r.dataset.catdet === S.catOpen));
-  box.innerHTML = `<div class="catdet"><div class="catdet-h"><b>${esc(d.name)}</b><span>${d.txs.length} movimiento${d.txs.length === 1 ? '' : 's'} · <b>${kMoney(d.total)}</b></span></div>` +
-    d.txs.map((t) => `<div class="tx" style="padding:.5rem 0">
+  const txRow = (t) => `<div class="tx" style="padding:.5rem 0">
       <div class="tx-date">${t.occurred_on.slice(8, 10)}/${t.occurred_on.slice(5, 7)}</div>
-      <div class="tx-main"><div class="tx-desc">${esc(t.description) || 'Sin descripción'}</div>
-        ${d.grouped ? `<div class="tx-meta"><span class="chip">${esc((catById(t.category_id)?.name) || 'Sin categoría')}</span></div>` : ''}</div>
+      <div class="tx-main"><div class="tx-desc">${esc(t.description) || 'Sin descripción'}</div></div>
       <div class="tx-amt g">${fmtN(t.amount_ars || 0)}${t.currency === 'USD' ? `<small>USD ${fmtD(t.amount)}</small>` : ''}</div>
-      <button class="btn btn-ghost btn-xs" data-edit="${t.id}" aria-label="Editar"><i class="ti ti-pencil"></i></button></div>`).join('') + '</div>';
+      <button class="btn btn-ghost btn-xs" data-edit="${t.id}" aria-label="Editar"><i class="ti ti-pencil"></i></button></div>`;
+  let body;
+  if (d.grouped) {
+    // "Otras categorías": primero las categorías (de mayor a menor); al tocar una se abren sus movimientos
+    const g = {};
+    d.txs.forEach((t) => { const k = t.category_id || ''; (g[k] = g[k] || { name: (catById(k)?.name) || 'Sin categoría', total: 0, txs: [] }); g[k].total += t.amount_ars || 0; g[k].txs.push(t); });
+    body = Object.entries(g).sort((a, b) => b[1].total - a[1].total).map(([k, x]) => `<div class="catsub">
+      <div class="catsub-h ${S.catSub === k ? 'on' : ''}" data-catsub="${esc(k)}" role="button" tabindex="0"><i class="ti ti-chevron-${S.catSub === k ? 'down' : 'right'}"></i>
+        <span class="lg-n">${esc(x.name)}</span><small>${x.txs.length} mov.</small><b>${fmtN(x.total)}</b></div>
+      ${S.catSub === k ? `<div class="catsub-b">${x.txs.map(txRow).join('')}</div>` : ''}</div>`).join('');
+  } else body = d.txs.map(txRow).join('');
+  box.innerHTML = `<div class="catdet"><div class="catdet-h"><b>${esc(d.name)}</b><span>${d.txs.length} movimiento${d.txs.length === 1 ? '' : 's'} · <b>${kMoney(d.total)}</b></span></div>${body}</div>`;
 }
-function toggleCatDet(k) { S.catOpen = S.catOpen === k ? null : k; renderCatDet(); }
+function toggleCatDet(k) { S.catOpen = S.catOpen === k ? null : k; S.catSub = null; renderCatDet(); }
+function toggleCatSub(k) { S.catSub = S.catSub === k ? null : k; renderCatDet(); }
 
 function drawCharts(mes, gas) {
   [chCat, chBar, chLine].forEach((c) => c && c.destroy()); chCat = chBar = chLine = null;
@@ -911,7 +926,7 @@ function drawCharts(mes, gas) {
     ? entries.map((e, i) => `<div class="lg-row ${S.catOpen === 'k' + i ? 'on' : ''}" data-catdet="k${i}" role="button" tabindex="0" title="Ver los movimientos"><i style="background:${colors[i]}"></i><span class="lg-n">${esc(e[0])}</span><b>${Math.round((e[1] / tot) * 100)}%</b></div>`).join('')
     : '<p class="hint">Sin gastos en este mes.</p>';
   $('#r-donut').innerHTML = `<b>${kMoney(tot)}</b><span>Total</span>`;
-  if (!S.catDet[S.catOpen] || S.catDetMes !== mes) S.catOpen = null;
+  if (!S.catDet[S.catOpen] || S.catDetMes !== mes) { S.catOpen = null; S.catSub = null; }
   S.catDetMes = mes; renderCatDet();
   chCat = new Chart($('#ch-cat'), { type: 'doughnut',
     data: { labels: entries.length ? labels : ['Sin gastos'], datasets: [{ data: entries.length ? entries.map((e) => e[1]) : [1], backgroundColor: entries.length ? colors : ['#e6eaf2'], borderWidth: 2, borderColor: '#fff' }] },
@@ -2249,8 +2264,9 @@ function bindEvents() {
   $('#btn-json').onclick = () => download('misfinanzas-backup.json', JSON.stringify({ exportado: new Date().toISOString(), espacio: S.ws, categorias: S.cats, cuentas: S.accounts, tarjetas: S.cards, presupuestos: S.budgets, movimientos: S.txs, reintegros: S.reimb, transferencias: S.transfers }, null, 2), 'application/json');
   // Delegación de eventos para botones generados dinámicamente
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-del],[data-edit],[data-delbudget],[data-arch],[data-nologo],[data-viewpdf],[data-adjacc],[data-renplan],[data-paygo],[data-delstm],[data-gotab],#btn-stm-save,#btn-stm-cancel,[data-switch],[data-togtype],[data-deltransfer],[data-xfer],[data-catdet]'); if (!t) return;
+    const t = e.target.closest('[data-del],[data-edit],[data-delbudget],[data-arch],[data-nologo],[data-viewpdf],[data-adjacc],[data-renplan],[data-paygo],[data-delstm],[data-gotab],#btn-stm-save,#btn-stm-cancel,[data-switch],[data-togtype],[data-deltransfer],[data-xfer],[data-catdet],[data-catsub]'); if (!t) return;
     if (t.dataset.catdet) return toggleCatDet(t.dataset.catdet);
+    if (t.dataset.catsub !== undefined) return toggleCatSub(t.dataset.catsub);
     if (t.id === 'btn-stm-save') return guard(saveStatement, t);
     if (t.id === 'btn-stm-cancel') { S.stm = null; $('#q-file').value = ''; $('#q-preview').innerHTML = ''; return; }
     if (t.dataset.adjacc) return guard(() => adjustAccount(t.dataset.adjacc));
