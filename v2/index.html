@@ -490,6 +490,7 @@ body{background:linear-gradient(180deg,#f3f6fc 0,#e9eff8 100%) fixed}
         <select id="m-mes" class="select-sm" aria-label="Mes"></select>
         <select id="m-tipo" class="select-sm" aria-label="Tipo"><option value="">Todos</option><option value="gasto">Gastos</option><option value="ingreso">Ingresos</option><option value="transferencia">Transferencias</option></select>
         <select id="m-cat" class="select-sm" aria-label="Categoría"></select>
+        <select id="m-acc" class="select-sm" aria-label="Cuenta"></select>
       </div>
       <div class="panel" style="padding:0" id="m-list"></div>
       <p class="hint" style="margin-top:.5rem" id="m-count"></p>
@@ -781,6 +782,9 @@ function fillCatalogSelects() {
   const mc = $('#m-cat'); const pm = mc.value;
   mc.innerHTML = '<option value="">Todas las categorías</option>' + S.cats.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
   mc.value = pm;
+  const ma = $('#m-acc'); const pa = ma.value;
+  ma.innerHTML = '<option value="">Todas las cuentas</option>' + S.accounts.map((a) => `<option value="${a.id}">${esc(a.name)}${a.archived ? ' (archivada)' : ''}</option>`).join('');
+  ma.value = pa;
 }
 
 /* =====================================================================
@@ -1038,16 +1042,23 @@ async function saveEdit(row) {
    MOVIMIENTOS
    ===================================================================== */
 function renderMovs() {
-  const mes = $('#m-mes').value || curMonth(), tipo = $('#m-tipo').value, cat = $('#m-cat').value;
+  const mes = $('#m-mes').value || curMonth(), tipo = $('#m-tipo').value, cat = $('#m-cat').value, acc = $('#m-acc').value;
   let mv = S.txs.filter((t) => t.occurred_on.slice(0, 7) === mes);
   if (tipo) mv = mv.filter((t) => t.kind === tipo);
   if (cat) mv = mv.filter((t) => t.category_id === cat);
+  if (acc) mv = mv.filter((t) => t.account_id === acc);
   let xs = S.transfers.filter((x) => x.occurred_on.slice(0, 7) === mes);
+  if (acc) xs = xs.filter((x) => x.from_account_id === acc || x.to_account_id === acc);
   if (cat || (tipo && tipo !== 'transferencia')) xs = [];
   let cps = S.stmts.filter((x) => x.paid_on && x.paid_account_id && x.paid_on.slice(0, 7) === mes);
+  if (acc) cps = cps.filter((x) => x.paid_account_id === acc);
   if (cat || (tipo && tipo !== 'transferencia')) cps = [];
+  // Pagos de resumen hechos con dólares de esta cuenta (solo al filtrar por cuenta)
+  const cpu = acc && !cat && (!tipo || tipo === 'transferencia') ? S.stmts.filter((x) => x.paid_on && x.paid_usd_account_id === acc && Number(x.paid_usd) > 0 && x.paid_on.slice(0, 7) === mes) : [];
+  // Reintegros recibidos en esta cuenta (suman al saldo; no son ingresos)
+  const rbs = acc && !cat && !tipo ? S.reimb.filter((r) => r.account_id === acc && r.received_on.slice(0, 7) === mes) : [];
   const box = $('#m-list');
-  if (!mv.length && !xs.length && !cps.length) { box.innerHTML = '<div class="empty"><i class="ti ti-inbox"></i>Sin movimientos para este período</div>'; $('#m-count').textContent = ''; return; }
+  if (!mv.length && !xs.length && !cps.length && !cpu.length && !rbs.length) { box.innerHTML = '<div class="empty"><i class="ti ti-inbox"></i>Sin movimientos para este período</div>'; $('#m-count').textContent = ''; return; }
   const txHtml = (t) => {
     const c = catById(t.category_id), a = accById(t.account_id), k = cardById(t.card_id);
     const sign = t.kind === 'ingreso' ? '+' : '−';
@@ -1083,11 +1094,21 @@ function renderMovs() {
         <div class="tx-meta"><span class="chip">pago de tarjeta</span><span class="chip">${esc(a ? a.name : '¿?')}</span><span class="chip">vence ${fmtDmy(x.due_on)}</span></div></div>
       <div class="tx-amt t">−${fmtN(x.paid_ars)}<small>no es un gasto</small></div></div>`;
   };
+  const cpuHtml = (x) => `<div class="tx">
+      <div class="tx-date">${x.paid_on.slice(8, 10)}/${x.paid_on.slice(5, 7)}</div>
+      <div class="tx-main"><div class="tx-desc"><i class="ti ti-credit-card" style="color:var(--accent)"></i> Pago del resumen en dólares · ${esc(cardName(x.card_id))}</div>
+        <div class="tx-meta"><span class="chip">pago de tarjeta</span><span class="chip">vence ${fmtDmy(x.due_on)}</span></div></div>
+      <div class="tx-amt t">−USD ${fmtD(x.paid_usd)}<small>no es un gasto</small></div></div>`;
+  const rbHtml = (r) => `<div class="tx">
+      <div class="tx-date">${r.received_on.slice(8, 10)}/${r.received_on.slice(5, 7)}</div>
+      <div class="tx-main"><div class="tx-desc"><i class="ti ti-arrow-back-up" style="color:var(--accent)"></i> Reintegro de ${esc(r.payer)}</div>
+        <div class="tx-meta"><span class="chip">reintegro</span></div></div>
+      <div class="tx-amt i">+${fmtN(r.amount)}<small>no es un ingreso</small></div></div>`;
   // Movimientos y transferencias juntos, de la fecha más nueva a la más vieja (el orden entre los del mismo día se respeta)
-  const items = [...mv.map((t) => ({ d: t.occurred_on, h: txHtml(t) })), ...xs.map((x) => ({ d: x.occurred_on, h: xferHtml(x) })), ...cps.map((x) => ({ d: x.paid_on, h: cpHtml(x) }))]
+  const items = [...mv.map((t) => ({ d: t.occurred_on, h: txHtml(t) })), ...xs.map((x) => ({ d: x.occurred_on, h: xferHtml(x) })), ...cps.map((x) => ({ d: x.paid_on, h: cpHtml(x) })), ...cpu.map((x) => ({ d: x.paid_on, h: cpuHtml(x) })), ...rbs.map((r) => ({ d: r.received_on, h: rbHtml(r) }))]
     .sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
   box.innerHTML = items.map((i) => i.h).join('');
-  $('#m-count').textContent = `${mv.length} movimiento${mv.length === 1 ? '' : 's'}${xs.length ? ` · ${xs.length} transferencia${xs.length === 1 ? '' : 's'}` : ''}${cps.length ? ` · ${cps.length} pago${cps.length === 1 ? '' : 's'} de tarjeta` : ''}`;
+  $('#m-count').textContent = `${mv.length} movimiento${mv.length === 1 ? '' : 's'}${xs.length ? ` · ${xs.length} transferencia${xs.length === 1 ? '' : 's'}` : ''}${cps.length + cpu.length ? ` · ${cps.length + cpu.length} pago${cps.length + cpu.length === 1 ? '' : 's'} de tarjeta` : ''}${rbs.length ? ` · ${rbs.length} reintegro${rbs.length === 1 ? '' : 's'}` : ''}`;
 }
 async function deleteTransfer(id) {
   if (!confirm('¿Eliminar esta transferencia? Los saldos de las dos cuentas vuelven a como estaban antes de hacerla.')) return;
@@ -2126,7 +2147,7 @@ function bindEvents() {
   $('#ws-select').onchange = (e) => guard(() => switchWorkspace(e.target.value));
   $('#btn-refresh').onclick = (e) => guard(async () => { await loadData(); toast('Datos actualizados'); }, e.currentTarget);
   $('#r-mes').onchange = renderResumen;
-  ['m-mes', 'm-tipo', 'm-cat'].forEach((id) => ($('#' + id).onchange = renderMovs));
+  ['m-mes', 'm-tipo', 'm-cat', 'm-acc'].forEach((id) => ($('#' + id).onchange = renderMovs));
   $('#tp-gasto').onclick = () => setTipo('gasto'); $('#tp-ingreso').onclick = () => setTipo('ingreso'); $('#tp-transf').onclick = () => showTransfer(true);
   ['t-from', 't-to'].forEach((id) => $('#' + id).addEventListener('change', onTransferChange)); ['t-monto', 't-in'].forEach((id) => $('#' + id).addEventListener('input', onTransferChange));
   $('#t-swap').onclick = () => { const a = $('#t-from').value; $('#t-from').value = $('#t-to').value; $('#t-to').value = a; onTransferChange(); };
