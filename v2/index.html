@@ -1599,7 +1599,7 @@ function payUsdAccOptions() {
 function payOptions(x) {
   const total = Number(x.total_ars), rg = Number(x.rg5617_ars) || 0, usd = Number(x.total_usd) || 0; const o = [];
   o.push(['total', `Total del resumen · ${fmtN(total)}`, total]);
-  if (rg > 0 && usd > 0 && total - rg > 0) o.push(['sin5617', `Sin RG 5617 (USD con dólares) · ${fmtN(total - rg)}`, Math.round((total - rg) * 100) / 100]);
+  if (usd > 0 && total - rg > 0) o.push(['sin5617', rg > 0 ? `Sin RG 5617 (USD con dólares) · ${fmtN(total - rg)}` : `Pesos + dólares por separado · ${fmtN(total)} + USD ${usd.toLocaleString('es-AR', { minimumFractionDigits: 2 })}`, Math.round((total - rg) * 100) / 100]);
   o.push(['otro', 'Otro monto', total]);
   return o;
 }
@@ -1610,9 +1610,10 @@ function renderStatements() {
     const opts = payOptions(x);
     return `<div class="stm" data-stm="${x.id}">${stmRowTop(x)}
       <div class="fg"><label>¿Cómo lo pagás?</label><select data-payopt="${x.id}">${opts.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('')}</select></div>
-      ${opts.length > 2 ? `<p class="hint" style="margin:-.2rem 0 .5rem">«Sin RG 5617»: pagás en pesos el total menos la percepción de ${fmtN(x.rg5617_ars)} y los USD ${Number(x.total_usd).toLocaleString('es-AR', { minimumFractionDigits: 2 })} con dólares. Si el banco igual la cobra, aparece como saldo en el próximo resumen.</p>` : ''}
+      ${opts.length > 2 && !(Number(x.rg5617_ars) > 0) ? `<p class="hint" style="margin:-.2rem 0 .5rem">«Pesos + dólares por separado»: pagás ${fmtN(x.total_ars)} en pesos y los USD ${Number(x.total_usd).toLocaleString('es-AR', { minimumFractionDigits: 2 })} con dólares de una cuenta en dólares.</p>` : ''}
+      ${opts.length > 2 && Number(x.rg5617_ars) > 0 ? `<p class="hint" style="margin:-.2rem 0 .5rem">«Sin RG 5617»: pagás en pesos el total menos la percepción de ${fmtN(x.rg5617_ars)} y los USD ${Number(x.total_usd).toLocaleString('es-AR', { minimumFractionDigits: 2 })} con dólares. Si el banco igual la cobra, aparece como saldo en el próximo resumen.</p>` : ''}
       <div class="fg"><label>¿De qué cuenta salió la plata?</label><select data-payacc="${x.id}">${payAccOptions()}</select></div>
-      ${opts.length > 2 && S.accounts.some((a) => !a.archived && a.currency === 'USD') ? `<div class="fg"><label>Si elegís «Sin RG 5617»: ¿de qué cuenta en dólares salieron los USD?</label><select data-payusd="${x.id}">${payUsdAccOptions()}</select></div>` : ''}
+      ${opts.length > 2 && S.accounts.some((a) => !a.archived && a.currency === 'USD') ? `<div class="fg"><label>Si pagás los USD con dólares: ¿de qué cuenta en dólares salieron?</label><select data-payusd="${x.id}">${payUsdAccOptions()}</select></div>` : ''}
       <div class="add-row" style="margin-bottom:.4rem"><div class="fg"><label>Monto en pesos</label><input type="number" inputmode="decimal" step="0.01" min="0" data-payamt="${x.id}" value="${opts[0][2]}" readonly></div>
         <div class="fg"><label>Fecha de pago</label><input type="date" data-paydate="${x.id}" value="${localDate()}"></div></div>
       <div style="display:flex;gap:.5rem;flex-wrap:wrap"><button class="btn btn-primary btn-sm" data-paygo="${x.id}"><i class="ti ti-check"></i>Registrar pago</button>${pdfBtn(x)}
