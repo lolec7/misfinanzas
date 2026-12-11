@@ -416,6 +416,7 @@ body{background:linear-gradient(180deg,#f3f6fc 0,#e9eff8 100%) fixed}
         <span style="display:flex;gap:1rem;align-items:center"><button class="link-btn" type="button" data-xfer="1"><i class="ti ti-arrows-exchange"></i> Transferir</button>
         <button class="link-btn" type="button" data-gotab="config" data-scroll="accounts">Ver todas →</button></span></div>
         <div class="accounts" id="r-accounts"></div></div>
+      <div id="r-fijos"></div>
       <div id="r-cuotas"></div>
       <div class="charts">
         <div class="chart-card"><div class="sect-head"><div class="sect-title"><span class="sect-ico"><i class="ti ti-chart-pie"></i></span>Gastos por categoría</div></div>
@@ -858,6 +859,7 @@ function renderResumen() {
   }).join('');
   $('#r-accounts').innerHTML = accHtml;
 
+  renderResumenFijos(mes);
   renderResumenCuotas(mes);
 
   // Alertas de presupuesto
@@ -1267,8 +1269,8 @@ function planHtml(p) {
    de baja). El monto estimado es el promedio mensual de los últimos 3 meses en los que apareció. */
 const nextMonthOf = (ym) => { const [y, m] = ym.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
 const isPlainExpense = (t) => t.kind === 'gasto' && t.status === 'confirmado' && t.source !== 'cuotas' && !t.installment_plan_id && !t.reimbursable_by && !(t.tags || []).includes('ajuste');
-function conceptsByType(type) {
-  const cur = curMonth(), m1 = prevMonthOf(cur), m2 = prevMonthOf(m1); const by = new Map();
+function conceptsByType(type, base) {
+  const cur = base || curMonth(), m1 = prevMonthOf(cur), m2 = prevMonthOf(m1); const by = new Map();
   for (const t of S.txs) {
     if (!isPlainExpense(t) || t.expense_type !== type) continue;
     const ym = t.occurred_on.slice(0, 7); if (ym !== cur && ym !== m1 && ym !== m2) continue;
@@ -1656,6 +1658,33 @@ async function deleteStatement(id) {
   must(await sb.from('card_statements').delete().eq('id', id));
   if (x.pdf_path) await sb.storage.from('statements').remove([x.pdf_path]);
   await loadData();
+}
+/* Gastos fijos del mes en Inicio: los que ya pagaste (marcados «fijo») + los que se pagaron el mes anterior y todavía no este mes (estimado).
+   Misma fuente de verdad que «Próximo mes»: el historial de gastos marcados como fijo. */
+function renderResumenFijos(mes) {
+  const box = $('#r-fijos'); if (!box) return;
+  const m1 = prevMonthOf(mes), actual = mes >= curMonth();
+  const paid = S.txs.filter((t) => isPlainExpense(t) && t.expense_type === 'fijo' && t.occurred_on.slice(0, 7) === mes).sort((a, b) => (a.occurred_on < b.occurred_on ? -1 : 1));
+  const paidKeys = new Set(paid.map((t) => normS(t.description)));
+  let pend = [];
+  if (actual) {
+    const { by } = conceptsByType('fijo', mes);
+    pend = [...by.values()].filter((c) => !c.months[mes] && c.months[m1] && !paidKeys.has(c.k)).map((c) => { const v = Object.values(c.months); return { ...c, est: Math.round(v.reduce((a, b) => a + b, 0) / v.length) }; }).sort((a, b) => b.est - a.est);
+  }
+  const fijoKeys = new Set([...paidKeys, ...pend.map((c) => c.k)]);
+  let cands = [];
+  if (actual) cands = [...conceptsByType('variable', mes).by.values()].filter((c) => Object.keys(c.months).length >= 2 && !fijoKeys.has(c.k)).sort((a, b) => (b.last.amount_ars || 0) - (a.last.amount_ars || 0)).slice(0, 10);
+  const totPaid = paid.reduce((a, t) => a + (t.amount_ars || 0), 0), totPend = pend.reduce((a, c) => a + c.est, 0);
+  const M = (n) => `<b style="font-family:'DM Mono',monospace">${fmtN(n)}</b>`;
+  const chip = (t) => (catById(t.category_id) ? ` <span class="chip">${esc(catById(t.category_id).name)}</span>` : '');
+  const rowPaid = (t) => `<div class="month-row" style="align-items:center;gap:.5rem"><span style="min-width:0;overflow-wrap:anywhere"><span class="hint">${t.occurred_on.slice(8, 10)}/${t.occurred_on.slice(5, 7)}</span> ${esc(t.description)}${chip(t)}</span><span style="white-space:nowrap">${M(t.amount_ars || 0)} <span class="chip" style="background:var(--green-bg,#e6f6ec);color:var(--green,#15803d)">pagado</span></span></div>`;
+  const rowPend = (c) => `<div class="month-row" style="align-items:center;gap:.5rem"><span style="min-width:0;overflow-wrap:anywhere">${esc(c.last.description)}${chip(c.last)}</span><span style="display:flex;gap:.4rem;align-items:center;white-space:nowrap">${M(c.est)} <span class="chip">falta pagar</span><button class="btn btn-ghost btn-xs" data-togtype="${c.last.id}" aria-label="Dejar de contarlo como fijo">Quitar</button></span></div>`;
+  box.innerHTML = `<div class="panel sect"><div class="sect-head"><div class="sect-title"><span class="sect-ico"><i class="ti ti-pin"></i></span>Gastos fijos · ${esc(mLabel(mes))}</div>${paid.length || pend.length ? `<span class="hint">${M(totPaid + totPend)}${pend.length ? ' estimado' : ''}</span>` : ''}</div>
+    ${paid.length || pend.length ? `${paid.map(rowPaid).join('')}${pend.map(rowPend).join('')}
+    <div class="month-row"><span>Pagado</span>${M(totPaid)}</div>${pend.length ? `<div class="month-row"><span>Falta pagar (estimado)</span>${M(totPend)}</div>` : ''}`
+      : '<p class="hint">Todavía no hay gastos fijos este mes. Marcá como «fijo» los gastos que se repiten todos los meses (alquiler, Claro, suscripciones) y aparecen acá.</p>'}
+    ${cands.length ? `<details style="margin-top:.6rem"><summary class="hint" style="cursor:pointer">¿Falta alguno? Marcar como fijo</summary>${cands.map((c) => `<div class="month-row" style="align-items:center;gap:.5rem"><span style="min-width:0;overflow-wrap:anywhere">${esc(c.last.description)}${chip(c.last)}</span><span style="display:flex;gap:.4rem;align-items:center;white-space:nowrap">${M(c.last.amount_ars || 0)}<button class="btn btn-ghost btn-xs" data-togtype="${c.last.id}">Marcar fijo</button></span></div>`).join('')}<p class="hint" style="margin-top:.4rem">Son gastos que aparecieron en más de un mes. Si lo marcás, también cuenta en «Próximo mes».</p></details>` : ''}
+  </div>`;
 }
 function renderResumenCuotas(mes) {
   const box = $('#r-cuotas'); if (!box) return;
