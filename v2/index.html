@@ -341,12 +341,10 @@ body{background:linear-gradient(180deg,#f3f6fc 0,#e9eff8 100%) fixed}
 .home #r-mes{width:auto;border:0;background:transparent;box-shadow:none;padding:.5rem 0;font-size:18px;font-weight:600;text-align:center;text-align-last:center;-webkit-appearance:none;appearance:none;cursor:pointer;border-radius:8px}
 .hm-lbl{color:var(--text2)}
 .hm-bal{font-size:50px;font-weight:600;letter-spacing:-2px;line-height:1.1;margin-top:2px;white-space:nowrap}
-.hm-bar{height:12px;border-radius:6px;background:#c5d6f7;margin-top:14px;overflow:hidden}
-.hm-bar div{height:100%;border-radius:6px;background:var(--accent);transition:width .6s cubic-bezier(.22,.9,.3,1)}
-.hm-bar.over div{background:var(--red)}
-.hm-io{display:flex;justify-content:space-between;gap:.8rem;flex-wrap:wrap;margin-top:8px;font-size:14px;color:var(--text2)}
-.hm-io b{font-weight:600;color:var(--text)}
 .hm-cmp{font-size:13.5px;color:var(--text2);margin-top:6px}
+.cfs{margin-top:12px;max-width:520px}
+.cf{display:flex;justify-content:space-between;gap:12px;padding:6px 0;font-size:14px;color:var(--text2);border-top:1px solid #dde4f0}
+.cf:first-child{border-top:0}.cf b{font-weight:600;color:var(--text);white-space:nowrap}
 .hm-alert{display:flex;align-items:center;gap:10px;width:100%;min-height:48px;margin-top:14px;padding:8px 14px;border:0;border-radius:14px;background:#fbe9e7;color:#8f2222;font-size:14px;text-align:left;cursor:pointer}
 .hm-alert.warn{background:var(--amber-bg);color:#7a4a00}
 .hm-alert i{font-size:20px;flex:none}
@@ -958,19 +956,43 @@ function growBars(box, prop, prev) {
 }
 const G = { cat: {}, hist: {} };
 
+/* Plata en pesos que tenés hoy y cómo llegaste desde el 1° del mes.
+   Es la plata de las cuentas (incluye los pagos de tarjeta), distinta de «gastaste», que cuenta cada compra en su fecha.
+   Quedan afuera las cuentas de inversión. Si algo no cierra, aparece como «Sin clasificar» en vez de esconderse. */
+function cashFlow(mes) {
+  const accs = S.accounts.filter((a) => a.currency === 'ARS' && a.kind !== 'inversion' && !a.archived), ids = new Set(accs.map((a) => a.id)), ini = mes + '-01';
+  const f = { empezo: 0, hoy: 0, entro: 0, gasto: 0, tarjeta: 0, reint: 0, transf: 0 };
+  accs.forEach((a) => { f.hoy += accBalances(a).ARS; f.empezo += accBalances(a, ini).ARS; });
+  confirmed().forEach((t) => { if (!ids.has(t.account_id) || t.currency !== 'ARS' || t.occurred_on < ini) return; if (t.kind === 'ingreso') f.entro += t.amount; else f.gasto -= t.amount; });
+  S.stmts.forEach((x) => { if (x.paid_on && x.paid_on >= ini && ids.has(x.paid_account_id)) f.tarjeta -= Number(x.paid_ars) || 0; });
+  S.reimb.forEach((r) => { if (r.currency === 'ARS' && r.received_on >= ini && ids.has(r.account_id)) f.reint += r.amount; });
+  S.transfers.forEach((x) => { if (x.occurred_on < ini) return; if (ids.has(x.from_account_id)) f.transf -= x.amount_out; if (ids.has(x.to_account_id)) f.transf += x.amount_in; }); // entre dos cuentas en pesos da cero
+  Object.keys(f).forEach((k) => { f[k] = Math.round(f[k] * 100) / 100; });
+  f.resto = Math.round((f.hoy - f.empezo - f.entro - f.gasto - f.tarjeta - f.reint - f.transf) * 100) / 100;
+  return f;
+}
 function renderResumen() {
   const mes = homeMes(), ms = homeMonths(), act = mes === curMonth();
   $('#r-prev').disabled = ms.indexOf(mes) >= ms.length - 1; $('#r-next').disabled = ms.indexOf(mes) <= 0;
-  const { inc, gas } = monthTotals(mes), bal = inc - gas;
-  $('#r-ballbl').textContent = bal < 0 ? 'Gastaste más de lo que entró' : act ? 'Te queda este mes' : `Te quedó en ${mesNom(mes)}`;
-  countTo($('#r-bal'), bal);
-  // Comparación: el mes en curso se compara con el anterior hasta el mismo día (si no, siempre parece que gastaste menos)
-  const pm = prevMonthOf(mes), prev = monthTotals(pm, act ? +localDate().slice(8, 10) : 0).gas;
-  const pct = prev ? Math.round(((gas - prev) / prev) * 100) : null;
-  const cmp = pct == null ? '' : pct === 0 ? `Gastaste lo mismo que en ${mesNom(pm)}${act ? ' a esta altura' : ''}.` : `Gastaste ${Math.min(999, Math.abs(pct))}% ${pct > 0 ? 'más' : 'menos'} que en ${mesNom(pm)}${act ? ' a esta altura' : ''}.`;
-  $('#r-io').innerHTML = `<div class="hm-bar ${gas > inc ? 'over' : ''}"><div style="width:${inc > 0 ? Math.min(100, (gas / inc) * 100) : gas > 0 ? 100 : 0}%"></div></div>
-    <div class="hm-io"><span><b>${kMoney(gas)}</b> gastaste</span><span><b>${kMoney(inc)}</b> entraron</span></div>${cmp ? `<div class="hm-cmp">${cmp}</div>` : ''}`;
+  if (act) {
+    const f = cashFlow(mes), row = (t, n, tot) => `<div class="cf ${tot ? 'tot' : ''}"><span>${t}</span><b>${!tot && n > 0 ? '+' : ''}${kMoney(n)}</b></div>`;
+    $('#r-ballbl').textContent = 'Tenés hoy en pesos';
+    countTo($('#r-bal'), f.hoy);
+    $('#r-io').innerHTML = `<div class="cfs">${row(`Empezaste ${mesNom(mes)} con`, f.empezo, true)}${row('Entraron', f.entro)}${row('Gastos pagados al momento', f.gasto)}
+      ${f.tarjeta ? row('Resúmenes de tarjeta que pagaste', f.tarjeta) : ''}${f.reint ? row('Te devolvieron del trabajo', f.reint) : ''}${Math.abs(f.transf) > 0.004 ? row(f.transf < 0 ? 'Pasaste a dólares o inversiones' : 'Volvió de dólares o inversiones', f.transf) : ''}${Math.abs(f.resto) > 0.009 ? row('Sin clasificar', f.resto) : ''}</div>`;
+  } else { // de un mes cerrado, lo que importa es cuánto gastaste
+    const { inc, gas } = monthTotals(mes);
+    $('#r-ballbl').textContent = `Gastaste en ${mesNom(mes)}`; countTo($('#r-bal'), gas);
+    $('#r-io').innerHTML = `<div class="hm-cmp">Entraron ${kMoney(inc)}.</div>`;
+  }
   renderHomeAlert(mes); renderWallet(); renderCats(mes); renderPagos(mes); renderHist(mes);
+}
+// El mes en curso se compara con el anterior hasta el mismo día (si no, siempre parece que gastaste menos)
+function gastoVsAnterior(mes) {
+  const act = mes === curMonth(), pm = prevMonthOf(mes), gas = monthTotals(mes).gas, prev = monthTotals(pm, act ? +localDate().slice(8, 10) : 0).gas;
+  if (!prev) return '';
+  const pct = Math.round(((gas - prev) / prev) * 100), ref = `que en ${mesNom(pm)}${act ? ' a esta altura' : ''}`;
+  return pct === 0 ? `lo mismo ${ref}` : `${Math.min(999, Math.abs(pct))}% ${pct > 0 ? 'más' : 'menos'} ${ref}`;
 }
 
 /* Un solo aviso: las categorías pasadas y las que están cerca del límite */
@@ -1121,7 +1143,7 @@ function renderWallet() {
       <div class="wc-b"><div>${last.length ? last.map((l) => `<div class="wc-m"><span>${esc(l.t)}</span><b>${l.n > 0 ? '+' : ''}${accMoney(l.n, l.c)}</b></div>`).join('') : '<div class="wc-m"><span>Sin movimientos todavía</span></div>'}</div>
         <div class="wc-a"><button type="button" data-wmov="${a.id}">Movimientos</button>${a.currency === 'ARS' ? `<button type="button" data-adjacc="${a.id}">Ajustar saldo</button>` : ''}<button type="button" data-wback="1" style="color:var(--text2)">Volver</button></div></div></div></div>`;
   }).join('');
-  box.innerHTML = `<div class="wal-h"><span class="t">Entre todas<br><b>${kMoney(sum.ARS)}</b>${Math.abs(sum.USD) > 0.004 ? ` y <b>${accMoney(Math.round(sum.USD * 100) / 100, 'USD')}</b>` : ''}</span>
+  box.innerHTML = `<div class="wal-h"><span class="t">Tus cuentas${Math.abs(sum.USD) > 0.004 ? `<br>En dólares, <b>${accMoney(Math.round(sum.USD * 100) / 100, 'USD')}</b>` : ''}</span>
     <span class="l"><button type="button" class="hm-link" data-xfer="1">Transferir</button>${wide() ? '' : `<button type="button" class="hm-link" data-wview="${view === 'flow' ? 'grid' : 'flow'}">${view === 'flow' ? 'Ver todas' : 'De a una'}</button>`}</span></div>
     <div class="wal ${view}" id="r-wal">${cards}</div>`;
   placeCards();
@@ -1173,7 +1195,9 @@ function renderCats(mes) {
   own().filter((t) => t.kind === 'gasto' && t.occurred_on.slice(0, 7) === mes).forEach((t) => { const k = t.category_id || ''; (g[k] = g[k] || { k, v: 0, txs: [] }).v += netOf(t, rm); g[k].txs.push(t); });
   const lim = {}; S.budgets.forEach((b) => { lim[b.category_id] = b.amount; });
   const all = Object.values(g).sort((a, b) => b.v - a.v), tot = all.reduce((a, c) => a + c.v, 0);
-  const head = `<div class="hm-h"><h2>En qué se fue</h2>${all.some((c) => lim[c.k]) ? '<span>La raya es tu límite</span>' : ''}</div>`;
+  const vs = gastoVsAnterior(mes);
+  const head = `<div class="hm-h"><h2>En qué gastaste</h2>${all.some((c) => lim[c.k]) ? '<span>La raya es tu límite</span>' : ''}</div>
+    ${all.length ? `<p class="ct-n" style="font-size:14px">Compraste por <b style="font-weight:600;color:var(--text)">${kMoney(tot)}</b>${vs ? `, ${vs}` : ''}. Incluye lo que compraste con tarjeta.</p>` : ''}`;
   if (!all.length) { box.innerHTML = `${head}<p class="hint" style="padding-bottom:8px">Sin gastos en este mes.</p>`; return; }
   if (S.catOpen && !g[S.catOpen.slice(1)]) S.catOpen = null;
   const TOP = 6, open = all.findIndex((c) => 'k' + c.k === S.catOpen); if (open >= TOP) S.catAll = true;
@@ -1226,18 +1250,18 @@ function renderPagos(mes) {
     <button type="button" class="hm-link" data-gotab="cuotas">Ver cuotas y próximo mes</button>`;
 }
 
-/* ---------- Lo que te quedó cada mes: 6 meses reales, sin los futuros ---------- */
+/* ---------- Lo que gastaste cada mes (por fecha de compra): 6 meses reales, sin los futuros ---------- */
 function renderHist(mes) {
   const last = homeMonths()[0]; let end = last > curMonth() ? last : curMonth(); const ms = [];
   for (let i = 0, m = end; i < 6; i++, m = prevMonthOf(m)) ms.unshift(m);
   if (mes < ms[0]) { ms.length = 0; for (let i = 0, m = mes; i < 6; i++, m = prevMonthOf(m)) ms.unshift(m); }
   const first = confirmed().reduce((x, t) => (t.occurred_on < x ? t.occurred_on : x), '9999').slice(0, 7);
   while (ms.length > 2 && ms[0] < first) ms.shift(); // sin meses vacíos de antes de empezar a usar la app
-  const v = ms.map((m) => { const t = monthTotals(m); return { m, ...t, b: t.inc - t.gas }; }), max = Math.max(...v.map((x) => Math.abs(x.b)), 1);
+  const v = ms.map((m) => { const t = monthTotals(m); return { m, ...t, b: t.gas }; }), max = Math.max(...v.map((x) => Math.abs(x.b)), 1);
   const k = (n) => `${n < 0 ? '−' : ''}${fmtN(Math.abs(n) / 1000)}`, box = $('#r-hist'), cur = v.find((x) => x.m === mes);
-  box.innerHTML = `<div class="hm-h"><h2>Lo que te quedó cada mes</h2><span>En miles de pesos</span></div>
+  box.innerHTML = `<div class="hm-h"><h2>Lo que gastaste cada mes</h2><span>En miles de pesos</span></div>
     <div class="hb">${v.map((x, i) => `<button type="button" class="${x.m === mes ? 'on' : ''} ${x.b < 0 ? 'neg' : ''}" data-gomes="${x.m}" aria-label="${mesNom(x.m)}: ${kMoney(x.b)}"><b>${k(x.b)}</b><i data-gk="${i}" data-g="${Math.max(3, Math.round((Math.abs(x.b) / max) * 116))}px"></i><span>${MESES[+x.m.slice(5, 7) - 1]}</span></button>`).join('')}</div>
-    ${cur ? `<div class="ct-n" style="padding-top:10px">En ${mesNom(mes)} entraron ${kMoney(cur.inc)} y gastaste ${kMoney(cur.gas)}.</div>` : ''}`;
+    ${cur ? `<div class="ct-n" style="padding-top:10px">En ${mesNom(mes)} gastaste ${kMoney(cur.gas)} y entraron ${kMoney(cur.inc)}. Cada compra cuenta en el mes en que la hiciste, aunque la tarjeta se pague después.</div>` : ''}`;
   growBars(box, 'height', G.hist);
 }
 
@@ -2001,15 +2025,17 @@ function parseAR(raw) {
   return Number(t);
 }
 // Saldo de una cuenta por moneda = inicial + ingresos − gastos + reintegros − transferencias que salen + transferencias que entran
-function accBalances(a) {
+// antes (opcional, 'AAAA-MM-DD'): solo lo ocurrido antes de esa fecha, para saber con cuánto empezó un mes
+function accBalances(a, antes) {
+  const ok = (d) => !antes || d < antes;
   const b = { ARS: a.currency === 'ARS' ? a.opening_balance : 0, USD: a.currency === 'USD' ? a.opening_balance : 0 };
-  confirmed().forEach((t) => { if (t.account_id === a.id) b[t.currency] += t.kind === 'ingreso' ? t.amount : -t.amount; });
-  S.reimb.forEach((r) => { if (r.account_id === a.id) b[r.currency] += r.amount; });
+  confirmed().forEach((t) => { if (t.account_id === a.id && ok(t.occurred_on)) b[t.currency] += t.kind === 'ingreso' ? t.amount : -t.amount; });
+  S.reimb.forEach((r) => { if (r.account_id === a.id && ok(r.received_on)) b[r.currency] += r.amount; });
   // pagos de resumenes de tarjeta hechos desde esta cuenta (bajan el saldo, no son gasto)
-  if (a.currency === 'ARS') S.stmts.forEach((x) => { if (x.paid_on && x.paid_account_id === a.id) b.ARS -= Number(x.paid_ars) || 0; });
+  if (a.currency === 'ARS') S.stmts.forEach((x) => { if (x.paid_on && x.paid_account_id === a.id && ok(x.paid_on)) b.ARS -= Number(x.paid_ars) || 0; });
   // dolares que pagaron un resumen: bajan la cuenta en USD (tampoco son gasto)
-  if (a.currency === 'USD') S.stmts.forEach((x) => { if (x.paid_on && x.paid_usd_account_id === a.id) b.USD -= Number(x.paid_usd) || 0; });
-  S.transfers.forEach((x) => { if (x.from_account_id === a.id) b[a.currency] -= x.amount_out; if (x.to_account_id === a.id) b[a.currency] += x.amount_in; });
+  if (a.currency === 'USD') S.stmts.forEach((x) => { if (x.paid_on && x.paid_usd_account_id === a.id && ok(x.paid_on)) b.USD -= Number(x.paid_usd) || 0; });
+  S.transfers.forEach((x) => { if (!ok(x.occurred_on)) return; if (x.from_account_id === a.id) b[a.currency] -= x.amount_out; if (x.to_account_id === a.id) b[a.currency] += x.amount_in; });
   b.ARS = Math.round(b.ARS * 100) / 100; b.USD = Math.round(b.USD * 100) / 100;
   return b;
 }
