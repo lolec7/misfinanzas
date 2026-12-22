@@ -342,7 +342,13 @@ body{background:linear-gradient(180deg,#f3f6fc 0,#e9eff8 100%) fixed}
 .hm-lbl{color:var(--text2)}
 .hm-bal{font-size:50px;font-weight:600;letter-spacing:-2px;line-height:1.1;margin-top:2px;white-space:nowrap}
 .hm-cmp{font-size:13.5px;color:var(--text2);margin-top:6px}
-.cfs{margin-top:12px;max-width:520px}
+.hm-prog{display:block;width:100%;border:0;background:none;color:inherit;font-size:14px;text-align:left;padding:14px 0 0}
+button.hm-prog{cursor:pointer}
+.hm-bar{display:block;height:12px;border-radius:6px;background:#c5d6f7;overflow:hidden}
+.hm-bar i{display:block;height:100%;border-radius:6px;background:var(--accent);transition:width .8s cubic-bezier(.22,.9,.3,1)}
+.hm-dias{display:flex;justify-content:space-between;gap:.8rem;margin-top:8px;color:var(--text2)}
+.hm-mas{display:flex;align-items:center;gap:5px;min-height:40px;color:var(--accent);font-weight:600}
+.hm-mas i{font-size:18px;transition:transform .3s}.hm-prog[aria-expanded=true] .hm-mas i{transform:rotate(180deg)}
 .cf{display:flex;justify-content:space-between;gap:12px;padding:6px 0;font-size:14px;color:var(--text2);border-top:1px solid #dde4f0}
 .cf:first-child{border-top:0}.cf b{font-weight:600;color:var(--text);white-space:nowrap}
 .hm-alert{display:flex;align-items:center;gap:10px;width:100%;min-height:48px;margin-top:14px;padding:8px 14px;border:0;border-radius:14px;background:#fbe9e7;color:#8f2222;font-size:14px;text-align:left;cursor:pointer}
@@ -406,7 +412,7 @@ body{background:linear-gradient(180deg,#f3f6fc 0,#e9eff8 100%) fixed}
 .ct-g u{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--text)}
 .ct-d{display:grid;grid-template-rows:0fr;transition:grid-template-rows .34s cubic-bezier(.22,.9,.3,1)}
 .ct-d>div{overflow:hidden;visibility:hidden;transition:visibility .34s}
-.ct.on .ct-d{grid-template-rows:1fr}.ct.on .ct-d>div{visibility:visible}
+.ct.on .ct-d,.ct-d.on{grid-template-rows:1fr}.ct.on .ct-d>div,.ct-d.on>div{visibility:visible}
 .ct-n{font-size:13px;color:var(--text2);padding:0 0 8px}
 .ct-d .tx{padding:.45rem 0;font-size:14px}
 .home .tx-date{font-family:inherit;font-size:13px}.home .tx-amt{font-family:inherit;color:var(--text)}
@@ -767,7 +773,7 @@ const PALETTE = ['#2f6fed', '#1fa67a', '#f2994a', '#9b6fd6', '#e5527a', '#17a2b8
 
 const S = {
   user: null, workspaces: [], ws: null,
-  cats: [], accounts: [], cards: [], budgets: [], txs: [], reimb: [], reimbOff: new Set(), plans: [], stmts: [], cuotasOk: true, transfers: [], transfersOk: true, xfer: false, xferKey: null, refundOk: false, themes: {}, wSel: null, wFlip: null, catOpen: null, catAll: false,
+  cats: [], accounts: [], cards: [], budgets: [], txs: [], reimb: [], reimbOff: new Set(), plans: [], stmts: [], cuotasOk: true, transfers: [], transfersOk: true, xfer: false, xferKey: null, refundOk: false, themes: {}, wSel: null, wFlip: null, cfOpen: false, catOpen: null, catAll: false,
   tipo: 'gasto', fxCache: {}, booted: false, subTouched: false
 };
 let sb = null;
@@ -933,6 +939,10 @@ const homeMes = () => $('#r-mes').value || curMonth();
 const MES_LARGO = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const mesNom = (ym) => MES_LARGO[+ym.slice(5, 7) - 1];
 const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches; // «Reducir movimiento» del celular
+function toggleCash() { // abre o cierra el detalle sin redibujar, para que se vea la animación
+  S.cfOpen = !S.cfOpen; const b = $('#r-io .hm-prog'); if (!b) return;
+  b.setAttribute('aria-expanded', S.cfOpen); $('.hm-mas span', b).textContent = S.cfOpen ? 'Ocultar el detalle' : 'Ver cómo llegaste a este número'; $('#r-cf').classList.toggle('on', S.cfOpen);
+}
 function stepMonth(d) {
   const ms = homeMonths(), i = ms.indexOf(homeMes()) + d; // la lista va del más nuevo al más viejo
   if (ms[i]) { $('#r-mes').value = ms[i]; renderResumen(); }
@@ -954,7 +964,7 @@ function countTo(el, to) { // el número corre del valor anterior al nuevo
 function growBars(box, prop, prev) {
   $$('[data-g]', box).forEach((b) => { const k = b.dataset.gk, to = b.dataset.g; b.style[prop] = prev[k] || to; prev[k] = to; if (b.style[prop] !== to) { void b.offsetWidth; b.style[prop] = to; } });
 }
-const G = { cat: {}, hist: {} };
+const G = { cat: {}, hist: {}, mes: { dia: '0%' } };
 
 /* Plata en pesos que tenés hoy y cómo llegaste desde el 1° del mes.
    Es la plata de las cuentas (incluye los pagos de tarjeta), distinta de «gastaste», que cuenta cada compra en su fecha.
@@ -978,12 +988,20 @@ function renderResumen() {
     const f = cashFlow(mes), row = (t, n, tot) => `<div class="cf ${tot ? 'tot' : ''}"><span>${t}</span><b>${!tot && n > 0 ? '+' : ''}${kMoney(n)}</b></div>`;
     $('#r-ballbl').textContent = 'Tenés hoy en pesos';
     countTo($('#r-bal'), f.hoy);
-    $('#r-io').innerHTML = `<div class="cfs">${row(`Empezaste ${mesNom(mes)} con`, f.empezo, true)}${row('Entraron', f.entro)}${row('Gastos pagados al momento', f.gasto)}
-      ${f.tarjeta ? row('Resúmenes de tarjeta que pagaste', f.tarjeta) : ''}${f.reint ? row('Te devolvieron del trabajo', f.reint) : ''}${Math.abs(f.transf) > 0.004 ? row(f.transf < 0 ? 'Pasaste a dólares o inversiones' : 'Volvió de dólares o inversiones', f.transf) : ''}${Math.abs(f.resto) > 0.009 ? row('Sin clasificar', f.resto) : ''}</div>`;
+    // La línea avanza con los días del mes: el último día queda completa
+    const dia = +localDate().slice(8, 10), dias = new Date(+mes.slice(0, 4), +mes.slice(5, 7), 0).getDate(), faltan = dias - dia;
+    $('#r-io').innerHTML = `<button type="button" class="hm-prog" data-cf="1" aria-expanded="${!!S.cfOpen}" aria-controls="r-cf">
+      <span class="hm-bar"><i data-gk="dia" data-g="${((dia / dias) * 100).toFixed(1)}%"></i></span>
+      <span class="hm-dias"><span>Día ${dia} de ${dias}</span><span>${faltan ? `${faltan === 1 ? 'Queda 1 día' : `Quedan ${faltan} días`}` : 'Último día del mes'}</span></span>
+      <span class="hm-mas"><span>${S.cfOpen ? 'Ocultar el detalle' : 'Ver cómo llegaste a este número'}</span><i class="ti ti-chevron-down"></i></span></button>
+      <div class="ct-d ${S.cfOpen ? 'on' : ''}" id="r-cf"><div class="cfs">${row(`Empezaste ${mesNom(mes)} con`, f.empezo, true)}${row('Entraron', f.entro)}${row('Gastos pagados al momento', f.gasto)}
+      ${f.tarjeta ? row('Resúmenes de tarjeta que pagaste', f.tarjeta) : ''}${f.reint ? row('Te devolvieron del trabajo', f.reint) : ''}${Math.abs(f.transf) > 0.004 ? row(f.transf < 0 ? 'Pasaste a dólares o inversiones' : 'Volvió de dólares o inversiones', f.transf) : ''}${Math.abs(f.resto) > 0.009 ? row('Sin clasificar', f.resto) : ''}</div></div>`;
+    growBars($('#r-io'), 'width', G.mes);
   } else { // de un mes cerrado, lo que importa es cuánto gastaste
     const { inc, gas } = monthTotals(mes);
     $('#r-ballbl').textContent = `Gastaste en ${mesNom(mes)}`; countTo($('#r-bal'), gas);
-    $('#r-io').innerHTML = `<div class="hm-cmp">Entraron ${kMoney(inc)}.</div>`;
+    $('#r-io').innerHTML = `<div class="hm-prog"><span class="hm-bar"><i style="width:100%"></i></span><span class="hm-dias"><span>Mes cerrado</span><span>Entraron ${kMoney(inc)}</span></span></div>`;
+    G.mes.dia = '100%';
   }
   renderHomeAlert(mes); renderWallet(); renderCats(mes); renderPagos(mes); renderHist(mes);
 }
@@ -2601,8 +2619,9 @@ function bindEvents() {
   $('#btn-json').onclick = () => download('misfinanzas-backup.json', JSON.stringify({ exportado: new Date().toISOString(), espacio: S.ws, categorias: S.cats, cuentas: S.accounts, tarjetas: S.cards, presupuestos: S.budgets, movimientos: S.txs, reintegros: S.reimb, transferencias: S.transfers }, null, 2), 'application/json');
   // Delegación de eventos para botones generados dinámicamente
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-del],[data-edit],[data-delbudget],[data-arch],[data-nologo],[data-viewpdf],[data-adjacc],[data-renplan],[data-paygo],[data-delstm],[data-gotab],#btn-stm-save,#btn-stm-cancel,[data-switch],[data-togtype],[data-deltransfer],[data-xfer],[data-cat],[data-catall],[data-gomes],[data-wc],[data-wback],[data-wmov],[data-wview]'); if (!t) return;
+    const t = e.target.closest('[data-del],[data-edit],[data-delbudget],[data-arch],[data-nologo],[data-viewpdf],[data-adjacc],[data-renplan],[data-paygo],[data-delstm],[data-gotab],#btn-stm-save,#btn-stm-cancel,[data-switch],[data-togtype],[data-deltransfer],[data-xfer],[data-cat],[data-catall],[data-gomes],[data-wc],[data-wback],[data-wmov],[data-wview],[data-cf]'); if (!t) return;
     if (t.dataset.cat) return toggleCat(t.dataset.cat, !!t.dataset.scrollto);
+    if (t.dataset.cf) return toggleCash();
     if (t.dataset.catall) { S.catAll = !S.catAll; return renderCats(homeMes()); }
     if (t.dataset.gomes) { $('#r-mes').value = t.dataset.gomes; return renderResumen(); }
     if (t.dataset.wc) return tapCard(t.dataset.wc);
