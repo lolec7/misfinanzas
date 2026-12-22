@@ -385,6 +385,11 @@ button.hm-prog{cursor:pointer}
 .ct.over .ln-v b,.ct.over .ln-m small{color:#a32626}
 .pg-a{display:flex;gap:8px;padding:2px 0 14px 52px;flex-wrap:wrap}.pg-a .btn{min-height:44px}
 .home .ct{border-top:0}
+.pn-g.first{margin-top:8px}
+.pg-l{padding:0 0 2px 52px}
+.pg-i{display:grid;grid-template-columns:minmax(0,1fr) auto 32px;align-items:center;gap:6px;font-size:14px;min-height:36px}
+.pg-i b{font-weight:600;white-space:nowrap}.pg-i>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pg-i button{width:32px;height:36px;border:0;background:none;color:var(--text2);font-size:16px;cursor:pointer;display:grid;place-items:center}
 .home .ct .tx{margin-left:52px}
 
 /* billetera: tarjetas de las cuentas (los colores salen del logo, ver themeFromLogo) */
@@ -1234,7 +1239,7 @@ const tile = (k) => `<span class="ti-box" style="--c:${k.col}"><i class="ti ti-$
 // Nombre lindo para mostrar (el guardado no se toca): saca el código del cobrador («Cp*», «Dlo*») y letras sueltas del final
 function niceName(s) {
   const o = String(s || '').trim(); let t = o.replace(/^[\p{L}\d]{2,12}\*\s*/u, '').replace(/(\s+\p{L})+$/u, '').trim();
-  if (t.length < 3) t = o; return t ? t[0].toUpperCase() + t.slice(1) : 'Sin descripción';
+  if (t.length < 3) t = o; return !t ? 'Sin descripción' : /^\p{Ll}\p{Lu}/u.test(t) ? t : t[0].toUpperCase() + t.slice(1); // «iCloud» queda como está
 }
 function renderCats(mes) {
   const box = $('#r-cats'), rm = refundMap(), g = {};
@@ -1268,46 +1273,88 @@ function toggleCat(k, go) {
 }
 
 /* ---------- Lo que falta pagar: gastos fijos + cuotas ----------
-   Misma fuente de verdad que «Próximo mes» (pestaña Cuotas): el historial de gastos marcados «fijo» y las cuotas proyectadas. */
+   Fuente de verdad: el historial de gastos marcados «fijo», las cuotas y los resúmenes de tarjeta.
+   Un fijo que llega por tarjeta se paga cuando pagás el RESUMEN que lo incluye, no cuando se hace la compra.
+   Por eso no se guarda ningún «pagado» aparte: se deduce del pago del resumen y nunca se desincroniza. */
+const isoAdd = (iso, d) => new Date(Date.parse(iso + 'T00:00:00Z') + d * 864e5).toISOString().slice(0, 10);
+const stmClose = (x) => x.closed_on || isoAdd(x.due_on, -9); // si el resumen no trae el cierre, unos días antes del vencimiento
+function stmtOf(t) { // resumen que incluye esta compra: el primero de su tarjeta que cerró ese día o después
+  if (!t.card_id) return null;
+  const x = S.stmts.filter((y) => y.card_id === t.card_id && stmClose(y) >= t.occurred_on).sort((a, b) => (stmClose(a) < stmClose(b) ? -1 : 1))[0];
+  return x && dayNum(stmClose(x)) - dayNum(t.occurred_on) <= 40 ? x : null;
+}
+const byCard = (t) => t.payment_method === 'credito' && !!t.card_id;
+const isFijo = (t) => isPlainExpense(t) && t.expense_type === 'fijo';
+const fijosOf = (x) => S.txs.filter((t) => isFijo(t) && byCard(t) && stmtOf(t) === x);
+const niceCard = (id) => { const n = cardName(id); return n === n.toUpperCase() ? n.toLowerCase().replace(/(^|\s)\p{L}/gu, (m) => m.toUpperCase()) : n; };
+function pagosDelMes(mes) {
+  const ym = (d) => d.slice(0, 7), m1 = prevMonthOf(mes), actual = mes >= curMonth(), val = (t) => t.amount_ars ?? t.amount, rm = refundMap();
+  const pagas = [], directos = [], grupos = {};
+  S.txs.forEach((t) => {
+    if (t.source === 'cuotas' && t.status === 'confirmado' && ym(t.occurred_on) === mes) pagas.push({ t, v: netOf(t, rm), d: t.occurred_on, s: 'Cuota' });
+    else if (isFijo(t) && !byCard(t) && ym(t.occurred_on) === mes) pagas.push({ t, v: netOf(t, rm), d: t.occurred_on, s: 'Fijo' });
+  });
+  S.stmts.filter((x) => x.paid_on && ym(x.paid_on) === mes).forEach((x) => fijosOf(x).forEach((t) => pagas.push({ t, v: netOf(t, rm), d: x.paid_on, s: `Con la ${niceCard(x.card_id)}` })));
+  pagas.sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : b.v - a.v));
+  if (!actual) return { actual, pagas, directos, este: [], prox: [] };
+  // ¿El resumen de esta tarjeta que falta es de este mes o del que viene?
+  const cuando = (card) => { const s = S.stmts.filter((x) => x.card_id === card), imp = s.filter((x) => !x.paid_on);
+    return imp.some((x) => ym(x.due_on) <= mes) ? 'este' : s.some((x) => x.paid_on && ym(x.paid_on) === mes) || imp.length ? 'prox' : 'este'; };
+  const grupo = (card) => (grupos[card] = grupos[card] || { card, w: cuando(card), items: [], stmt: S.stmts.filter((x) => x.card_id === card && !x.paid_on).sort((a, b) => (a.due_on < b.due_on ? -1 : 1))[0] || null });
+  for (const c of conceptsByType('fijo', mes).by.values()) {
+    const v = Object.values(c.months), est = Math.round(v.reduce((a, b) => a + b, 0) / v.length);
+    if (byCard(c.last)) {
+      const x = stmtOf(c.last), real = !(x && x.paid_on); // ya está cargada la compra que todavía no pagaste
+      grupo(c.last.card_id).items.push({ id: c.last.id, n: c.last.description, cat: c.last.category_id, v: real ? netOf(c.last, rm) : est, est: !real });
+    } else if (!c.months[mes] && c.months[m1]) directos.push({ ...c, est });
+  }
+  const sueltas = [];
+  S.txs.filter((t) => t.source === 'cuotas' && t.status === 'proyectado' && ym(t.occurred_on) <= nextMonthOf(mes)).forEach((t) => {
+    if (t.card_id && (ym(t.occurred_on) <= mes ? 'este' : 'prox') === grupo(t.card_id).w) grupos[t.card_id].items.push({ n: t.description, v: val(t), cuota: true });
+    else sueltas.push({ t, v: val(t), w: ym(t.occurred_on) <= mes ? 'este' : 'prox' });
+  });
+  S.stmts.filter((x) => !x.paid_on && ym(x.due_on) <= nextMonthOf(mes)).forEach((x) => grupo(x.card_id));
+  const gs = Object.values(grupos).filter((g) => g.items.length || g.stmt).map((g) => ({ ...g, items: g.items.sort((a, b) => b.v - a.v), v: g.stmt ? Number(g.stmt.total_ars) || 0 : g.items.reduce((a, i) => a + i.v, 0) }));
+  const de = (w) => [...gs.filter((g) => g.w === w), ...sueltas.filter((s) => s.w === w)].sort((a, b) => b.v - a.v);
+  directos.sort((a, b) => b.est - a.est);
+  return { actual, pagas, directos, este: de('este'), prox: de('prox') };
+}
 function renderPagos(mes) {
-  const box = $('#r-pagos'), rm = refundMap(), m1 = prevMonthOf(mes), actual = mes >= curMonth(), hoy = localDate();
-  const paid = S.txs.filter((t) => isPlainExpense(t) && t.expense_type === 'fijo' && t.occurred_on.slice(0, 7) === mes);
-  const paidKeys = new Set(paid.map((t) => normS(t.description)));
-  let pend = [], cands = [], cuotas = [];
-  if (actual) {
-    pend = [...conceptsByType('fijo', mes).by.values()].filter((c) => !c.months[mes] && c.months[m1] && !paidKeys.has(c.k)).map((c) => { const v = Object.values(c.months); return { ...c, est: Math.round(v.reduce((a, b) => a + b, 0) / v.length) }; }).sort((a, b) => b.est - a.est);
-    const fijo = new Set([...paidKeys, ...pend.map((c) => c.k)]);
-    cands = [...conceptsByType('variable', mes).by.values()].filter((c) => Object.keys(c.months).length >= 2 && !fijo.has(c.k)).sort((a, b) => (b.last.amount_ars || 0) - (a.last.amount_ars || 0)).slice(0, 10);
-    cuotas = S.txs.filter((t) => t.source === 'cuotas' && t.status === 'proyectado' && t.occurred_on.slice(0, 7) <= nextMonthOf(mes)).sort((a, b) => (a.occurred_on < b.occurred_on ? -1 : 1));
+  const box = $('#r-pagos'), P = pagosDelMes(mes), hoy = localDate(), sum = (a) => a.reduce((x, y) => x + (y.v ?? y.est), 0);
+  const dm = (d) => `${+d.slice(8, 10)} de ${mesNom(d)}`, cuota = { ico: 'credit-card', col: '#4a5b78' };
+  const line = (ico, n, sub, v) => `${tile(ico)}<span class="ln-m"><span class="n">${esc(n)}</span><small>${sub}</small></span><span class="ln-v"><b>${v}</b></span>`;
+  const fila = (k, cab, cuerpo) => { const on = S.pgOpen === k; return `<div class="ct ${on ? 'on' : ''}" data-pk="${esc(k)}"><button type="button" class="ct-b ln" data-pg="${esc(k)}" aria-expanded="${on}">${cab}</button><div class="ct-d"><div>${cuerpo}</div></div></div>`; };
+  const fPaga = (p) => `<div class="ct"><div class="ct-b ln">${line(p.t.source === 'cuotas' ? cuota : catLook(p.t.category_id), niceName(p.t.description), `${esc(p.s)}, ${dm(p.d)}`, kMoney(p.v))}</div></div>`;
+  const pagado = sum(P.pagas);
+  if (!P.actual) {
+    box.innerHTML = `<h2 class="pn-t">Fijos y cuotas que pagaste</h2>${P.pagas.length ? `<div class="pn-n"><b>${kMoney(pagado)}</b></div>${P.pagas.map(fPaga).join('')}` : '<p class="pn-e">No hay gastos fijos ni cuotas pagados en ese mes.</p>'}`; return;
   }
-  const pagas = [...paid, ...S.txs.filter((t) => t.source === 'cuotas' && t.status === 'confirmado' && t.occurred_on.slice(0, 7) === mes)].sort((a, b) => (a.occurred_on < b.occurred_on ? 1 : -1));
-  const val = (t) => t.amount_ars ?? t.amount, sum = (a, f) => a.reduce((x, y) => x + f(y), 0);
-  const cMes = cuotas.filter((t) => t.occurred_on.slice(0, 7) <= mes), cProx = cuotas.filter((t) => t.occurred_on.slice(0, 7) > mes);
-  const falta = sum(pend, (c) => c.est) + sum(cMes, val), prox = sum(cProx, val), pagado = sum(pagas, (t) => netOf(t, rm));
-  const line = (ico, n, sub, v) => `${tile(ico)}<span class="ln-m"><span class="n">${esc(niceName(n))}</span><small>${sub}</small></span><span class="ln-v"><b>${v}</b></span>`;
-  const cuota = { ico: 'credit-card', col: '#4a5b78' }, dm = (d) => `${+d.slice(8, 10)} de ${mesNom(d)}`;
-  const fPend = (c) => {
-    const d = +c.last.occurred_on.slice(8, 10), tarde = mes === curMonth() && d < +hoy.slice(8, 10), on = S.pgOpen === c.k;
-    return `<div class="ct ${on ? 'on' : ''}" data-pk="${esc(c.k)}"><button type="button" class="ct-b ln" data-pg="${esc(c.k)}" aria-expanded="${on}">${line(catLook(c.last.category_id), c.last.description, tarde ? `<em>Suele venir el ${d}. ¿Ya se pagó?</em>` : `Suele venir el ${d}`, `≈ ${kMoney(c.est)}`)}</button>
-      <div class="ct-d"><div><div class="pg-a"><button type="button" class="btn btn-primary" data-payfix="${c.last.id}">Ya lo pagué</button><button type="button" class="btn btn-ghost" data-togtype="${c.last.id}">No es un gasto fijo</button></div></div></div></div>`;
+  const fDirecto = (c) => {
+    const d = +c.last.occurred_on.slice(8, 10), tarde = mes === curMonth() && d < +hoy.slice(8, 10);
+    return fila(c.k, line(catLook(c.last.category_id), niceName(c.last.description), tarde ? `<em>Suele venir el ${d}. ¿Ya se pagó?</em>` : `Suele venir el ${d}`, `≈ ${kMoney(c.est)}`),
+      `<div class="pg-a"><button type="button" class="btn btn-primary" data-payfix="${c.last.id}">Ya lo pagué</button><button type="button" class="btn btn-ghost" data-togtype="${c.last.id}">No es un gasto fijo</button></div>`);
   };
-  const fCuota = (t) => `<div class="ct"><div class="ct-b ln">${line(cuota, t.description, `Vence el ${dm(t.occurred_on)}${cardById(t.card_id) ? ' · ' + esc(cardById(t.card_id).name) : ''}`, kMoney(val(t)))}</div></div>`;
-  const fPaga = (t) => `<div class="ct"><div class="ct-b ln">${line(t.source === 'cuotas' ? cuota : catLook(t.category_id), t.description, `${t.source === 'cuotas' ? 'Cuota' : 'Fijo'}, ${dm(t.occurred_on)}`, kMoney(netOf(t, rm)))}</div></div>`;
-  if (!actual) {
-    box.innerHTML = `<h2 class="pn-t">Fijos y cuotas que pagaste</h2>${pagas.length ? `<div class="pn-n"><b>${kMoney(pagado)}</b></div>${pagas.map(fPaga).join('')}` : '<p class="pn-e">No hay gastos fijos ni cuotas en ese mes.</p>'}`; return;
-  }
-  const TOP = 4, i = pend.findIndex((c) => c.k === S.pgOpen); if (i >= TOP) S.pgAll = true;
-  const vis = S.pgAll || pend.length <= TOP + 1 ? pend : pend.slice(0, TOP);
+  const fTarjeta = (g) => {
+    const f = g.items.filter((i) => !i.cuota).length, q = g.items.length - f, usd = g.stmt ? Number(g.stmt.total_usd) || 0 : 0;
+    const que = [f ? `${f} ${f === 1 ? 'gasto fijo' : 'gastos fijos'}` : '', q ? `${q} ${q === 1 ? 'cuota' : 'cuotas'}` : ''].filter(Boolean).join(' y ');
+    return fila('card:' + g.card, line(cuota, niceCard(g.card), g.stmt ? `Vence el ${dm(g.stmt.due_on)}${usd ? `, más ${accMoney(usd, 'USD')}` : ''}` : que, `${g.stmt || g.items.every((i) => !i.est) ? '' : '≈ '}${kMoney(g.v)}`),
+      `<div class="pg-l">${g.items.map((i) => `<div class="pg-i"><span>${esc(niceName(i.n))}</span><b>${i.est ? '≈ ' : ''}${kMoney(i.v)}</b>${i.id ? `<button type="button" data-togtype="${i.id}" aria-label="Dejar de contar ${esc(niceName(i.n))} como fijo" title="No es un gasto fijo"><i class="ti ti-x"></i></button>` : '<span></span>'}</div>`).join('')}
+        <p class="ct-n">${g.stmt ? 'Al registrar el pago del resumen' : 'Es solo lo que ya se sabe que viene. Al registrar el pago del resumen'}, estos gastos pasan solos a pagados.</p>${g.stmt ? '<button type="button" class="btn btn-primary" data-gotab="cuotas" style="min-height:44px;margin-bottom:12px">Registrar el pago</button>' : ''}</div>`);
+  };
+  const item = (x) => (x.t ? `<div class="ct"><div class="ct-b ln">${line(cuota, niceName(x.t.description), `Cuota, vence el ${dm(x.t.occurred_on)}`, kMoney(x.v))}</div></div>` : fTarjeta(x));
+  const cands = [...conceptsByType('variable', mes).by.values()].filter((c) => Object.keys(c.months).length >= 2).sort((a, b) => (b.last.amount_ars || 0) - (a.last.amount_ars || 0)).slice(0, 10);
+  const falta = sum(P.directos) + sum(P.este), nada = !P.directos.length && !P.este.length;
+  const TOP = 4; if (P.directos.findIndex((c) => c.k === S.pgOpen) >= TOP) S.pgAll = true;
+  const vis = S.pgAll || P.directos.length <= TOP + 1 ? P.directos : P.directos.slice(0, TOP);
   box.innerHTML = `<h2 class="pn-t">Lo que falta pagar</h2>
-    <div class="pn-n"><b>${kMoney(falta)}</b><span>este mes${pend.length ? ', estimado' : ''}</span></div>
+    <div class="pn-n"><b>${kMoney(falta)}</b><span>${nada ? (P.pagas.length ? 'este mes, ya pagaste todo' : 'este mes') : 'este mes'}</span></div>
     ${falta + pagado > 0 ? `<div class="stk one" role="img" aria-label="Pagaste ${kMoney(pagado)} de ${kMoney(pagado + falta)}"><i style="background:#17805a" data-gk="p" data-g="${((pagado / (pagado + falta)) * 100).toFixed(1)}%"></i></div>` : ''}
-    ${vis.map(fPend).join('')}${cMes.map(fCuota).join('')}
-    ${pend.length > TOP + 1 ? `<button type="button" class="hm-link" data-pgall="1">${S.pgAll ? 'Ver menos' : `Ver ${pend.length - TOP} más`}</button>` : ''}
-    ${!pend.length && !cMes.length ? '<p class="pn-e">No te falta pagar nada este mes.</p>' : ''}
-    ${cProx.length ? `<div class="pn-g"><span>Cuotas de ${mesNom(cProx[0].occurred_on)}</span><b>${kMoney(prox)}</b></div>${cProx.map(fCuota).join('')}` : ''}
-    <div class="pn-f">${pagas.length ? `<details><summary>Ya pagaste ${kMoney(pagado)}<i class="ti ti-chevron-right"></i></summary>${pagas.map(fPaga).join('')}</details>` : ''}
+    ${P.este.map(item).join('')}${vis.map(fDirecto).join('')}
+    ${P.directos.length > TOP + 1 ? `<button type="button" class="hm-link" data-pgall="1">${S.pgAll ? 'Ver menos' : `Ver ${P.directos.length - TOP} más`}</button>` : ''}
+    ${P.prox.length ? `<div class="pn-g ${nada ? 'first' : ''}"><span>Lo que ya se sabe de ${mesNom(nextMonthOf(mes))}</span><b>≈ ${kMoney(sum(P.prox))}</b></div>${P.prox.map(item).join('')}` : ''}
+    <div class="pn-f">${P.pagas.length ? `<details><summary>Ya pagaste ${kMoney(pagado)}<i class="ti ti-chevron-right"></i></summary>${P.pagas.map(fPaga).join('')}</details>` : ''}
     ${cands.length ? `<details><summary>Agregar un gasto fijo<i class="ti ti-chevron-right"></i></summary>${cands.map((c) => `<div class="ct"><div class="ct-b ln">${tile(catLook(c.last.category_id))}<span class="ln-m"><span class="n">${esc(niceName(c.last.description))}</span><small>${kMoney(c.last.amount_ars || 0)} la última vez</small></span><button type="button" class="btn btn-ghost btn-sm" data-togtype="${c.last.id}">Agregar</button></div></div>`).join('')}</details>` : ''}
-    <button type="button" class="hm-link" data-gotab="cuotas">Ver todas las cuotas<i class="ti ti-chevron-right"></i></button></div>`;
+    <button type="button" class="hm-link" data-gotab="cuotas">Ver cuotas y resúmenes<i class="ti ti-chevron-right"></i></button></div>`;
   growBars(box, 'width', G.pag);
 }
 function togglePago(k) {
@@ -1850,11 +1897,30 @@ function stmInit(st) {
   if (!st.usd) st.usd = { rate: '', auto: false, autoVal: '', tried: false };
   if (st.payer == null) st.payer = stmPayerDefault();
 }
+/* Reconocer los fijos al subir un resumen: aprende de los que ya cargaste desde resúmenes anteriores.
+   El texto original quedó en external_id (stm:tarjeta:fecha:texto:monto:moneda:n). El banco cambia el código cada mes
+   («Spotify p493ffd4», «Spotify p4809e98»), así que se comparan solo las palabras sin números y un monto parecido (±40%). */
+const srcWords = (s) => [...new Set(normS(s).split(/\s+/).filter((w) => w.length >= 3 && !/\d/.test(w)))];
+const sameSrc = (a, b) => { const [p, q] = a.length <= b.length ? [a, b] : [b, a]; return p.length > 0 && p.every((w) => q.includes(w)); };
+function stmKnown(st) { // { línea: gasto anterior } para los conceptos que hoy están marcados como fijos
+  const last = {}, out = {}, card = st.cardId;
+  S.txs.forEach((t) => { const p = String(t.external_id || '').split(':'); if (!isPlainExpense(t) || p[0] !== 'stm' || p[1] !== card) return; const k = normS(t.description); if (!last[k] || t.occurred_on > last[k].t.occurred_on) last[k] = { t, w: srcWords(p[3]) }; });
+  const used = new Set(), pares = [];
+  Object.values(last).filter((x) => x.t.expense_type === 'fijo').forEach((x) => stmCandidates(st).forEach((l) => {
+    if (l.tax || l.currency !== x.t.currency || !sameSrc(srcWords(l.description), x.w)) return;
+    const r = l.amount / x.t.amount; if (r >= 0.6 && r <= 1.4) pares.push({ l, t: x.t, d: Math.abs(r - 1) });
+  }));
+  pares.sort((a, b) => a.d - b.d).forEach((p) => { if (out[p.l.i] || used.has(p.t.id)) return; out[p.l.i] = p.t; used.add(p.t.id); }); // un concepto = una sola línea, la de monto más parecido
+  return out;
+}
 function fxState(l) {
   const st = S.stm; st.fx = st.fx || {};
   if (!st.fx[l.i]) {
     const prev = l.tax ? null : S.txs.filter((t) => t.kind === 'gasto' && t.category_id && normS(t.description) === normS(l.description)).sort((a, b) => b.occurred_on.localeCompare(a.occurred_on))[0];
     const cat = prev && catById(prev.category_id) && !catById(prev.category_id).archived ? prev.category_id : '';
+    if (!st.known || st.knownCard !== st.cardId) { st.known = stmKnown(st); st.knownCard = st.cardId; }
+    const fijo = st.known[l.i]; // ya lo cargaste como fijo otras veces: viene tildado con el mismo nombre y categoría
+    if (fijo) { const c = catById(fijo.category_id); return (st.fx[l.i] = { on: true, auto: true, name: fijo.description, cat: c && !c.archived ? c.id : '', type: 'fijo', mode: 'same' }); }
     st.fx[l.i] = { on: false, name: l.tax ? 'Impuestos y cargos de la tarjeta' : l.description, cat, type: 'variable', mode: 'same' };
   }
   return st.fx[l.i];
@@ -1886,7 +1952,7 @@ function fxPickerHtml() {
       </div>`;
     }
     return `<div class="fx-row${done ? ' off' : ''}"><label class="fx-main"><input type="checkbox" data-fx="on" data-i="${l.i}"${f.on && !done ? ' checked' : ''}${done ? ' disabled' : ''}>
-      <span class="fx-t">${esc(l.description)}<br><span class="hint">${fmtDmy(l.date)}${l.tax ? ' · suma de impuestos, percepciones e intereses' : ''}${done ? ' · ya cargado' : ''}${f.on && !done && f.type === 'willies' ? ' · trabajo' : ''}</span></span><span class="fx-a">${amt}</span></label>${det}</div>`;
+      <span class="fx-t">${esc(l.description)}<br><span class="hint">${fmtDmy(l.date)}${l.tax ? ' · suma de impuestos, percepciones e intereses' : ''}${done ? ' · ya cargado' : ''}${f.auto && f.on && !done ? ` · <b>fijo reconocido: ${esc(f.name)}</b>` : ''}${f.on && !done && f.type === 'willies' ? ' · trabajo' : ''}</span></span><span class="fx-a">${amt}</span></label>${det}</div>`;
   }).join('');
   const sumW = nW.reduce((a, l) => a + (l.currency === 'ARS' ? l.amount : 0), 0);
   return `<details class="fx-pick"${st.fxOpen || sel.length ? ' open' : ''}><summary>Cargar compras del resumen (${cand.length})${sel.length ? ` · ${sel.length} elegida(s)` : ''}</summary>
@@ -1952,6 +2018,7 @@ function renderStatementPreview() {
   const r = st.r; const cardId = st.cardId || guessCardId(r.brand); st.cardId = cardId;
   const cards = S.cards.filter((c) => !c.archived);
   const fatal = !r.due_on || r.total_ars == null;
+  if (stmCandidates(st).some((l) => l.currency === 'USD' && !stmLoaded(l, cardId) && fxState(l).on)) ensureUsdRate(st); // fijos en dólares reconocidos: hace falta la cotización
   const dup = cardId && S.stmts.find((x) => x.card_id === cardId && x.due_on === r.due_on);
   box.innerHTML = `
     ${r.warnings.length ? `<div class="warn-box"><b>Revisá antes de guardar:</b><br>${r.warnings.map(esc).join('<br>')}</div>` : '<div class="hint" style="color:var(--green);margin-bottom:.4rem">✓ Lectura verificada: las compras suman el subtotal del resumen.</div>'}
@@ -2072,7 +2139,9 @@ async function payStatement(id) {
   let r;
   try { r = must(await sb.rpc('register_card_payment', args)); }
   catch (e) { if ((accId || usdAccId) && /p_account|p_usd_account|Could not find the function|schema cache/i.test(e.message || '')) throw new Error(`Falta correr sql/${usdAccId ? '15' : '13'} en Supabase para poder descontar el pago de una cuenta. No se registró nada.`); throw e; }
-  toast(r.message || 'Pago registrado'); await loadData();
+  await loadData();
+  const pago = S.stmts.find((y) => y.id === id), n = pago && pago.paid_on ? fijosOf(pago).length : 0;
+  toast((r.message || 'Pago registrado') + (n ? ` · ${n} ${n === 1 ? 'gasto fijo pasó' : 'gastos fijos pasaron'} a pagado${n === 1 ? '' : 's'}` : ''));
 }
 async function deleteStatement(id) {
   const x = S.stmts.find((y) => y.id === id); if (!x) return;
@@ -2713,7 +2782,7 @@ function bindEvents() {
     const po = e.target.closest('[data-payopt]');
     if (po) { const x = S.stmts.find((y) => y.id === po.dataset.payopt); const o = x && payOptions(x).find((z) => z[0] === po.value); const inp = document.querySelector(`[data-payamt="${po.dataset.payopt}"]`);
       if (o && inp) { inp.value = o[2]; inp.readOnly = po.value !== 'otro'; if (po.value === 'otro') inp.focus(); } return; }
-    if (e.target.id === 'q-pcard' && S.stm) { S.stm.cardId = e.target.value; renderStatementPreview(); return; }
+    if (e.target.id === 'q-pcard' && S.stm) { S.stm.cardId = e.target.value; S.stm.fx = {}; renderStatementPreview(); return; }
     const lf = e.target.closest('[data-logo]');
     if (lf) { const f = lf.files && lf.files[0]; lf.value = ''; if (f) guard(async () => setLogo(lf.dataset.logo, await logoFromFile(f))); return; }
   });
