@@ -1596,7 +1596,8 @@ function payAccOptions() {
 }
 function payUsdAccOptions() {
   const list = S.accounts.filter((a) => !a.archived && a.currency === 'USD');
-  return '<option value="">Ninguna (no descontar de ninguna cuenta)</option>' + list.map((a, i) => `<option value="${a.id}"${i === 0 ? ' selected' : ''}>${esc(a.name)}</option>`).join('');
+  const def = (list.find((a) => /santander/i.test(a.name)) || list[0] || {}).id; // por defecto, Santander USS
+  return '<option value="">Ninguna (no descontar de ninguna cuenta)</option>' + list.map((a) => `<option value="${a.id}"${a.id === def ? ' selected' : ''}>${esc(a.name)}</option>`).join('');
 }
 function payOptions(x) {
   const total = Number(x.total_ars), rg = Number(x.rg5617_ars) || 0, usd = Number(x.total_usd) || 0; const o = [];
@@ -1610,13 +1611,15 @@ function renderStatements() {
   const paid = S.stmts.filter((x) => x.paid_on).sort((a, b) => b.due_on.localeCompare(a.due_on));
   $('#q-pending').innerHTML = pend.length ? `<div class="metric-label" style="margin:.2rem 0 .4rem">Resúmenes para pagar</div>` + pend.map((x) => {
     const opts = payOptions(x);
+    // Por defecto: pesos + dólares por separado (sin la percepción) cuando el resumen tiene USD
+    const defOpt = opts.find((o) => o[0] === 'sin5617') || opts[0];
     return `<div class="stm" data-stm="${x.id}">${stmRowTop(x)}
-      <div class="fg"><label>¿Cómo lo pagás?</label><select data-payopt="${x.id}">${opts.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('')}</select></div>
+      <div class="fg"><label>¿Cómo lo pagás?</label><select data-payopt="${x.id}">${opts.map(([v, t]) => `<option value="${v}"${v === defOpt[0] ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
       ${opts.length > 2 && !(Number(x.rg5617_ars) > 0) ? `<p class="hint" style="margin:-.2rem 0 .5rem">«Pesos + dólares por separado»: pagás ${fmtN(x.total_ars)} en pesos y los USD ${Number(x.total_usd).toLocaleString('es-AR', { minimumFractionDigits: 2 })} con dólares de una cuenta en dólares.</p>` : ''}
       ${opts.length > 2 && Number(x.rg5617_ars) > 0 ? `<p class="hint" style="margin:-.2rem 0 .5rem">«Sin RG 5617»: pagás en pesos el total menos la percepción de ${fmtN(x.rg5617_ars)} y los USD ${Number(x.total_usd).toLocaleString('es-AR', { minimumFractionDigits: 2 })} con dólares. Si el banco igual la cobra, aparece como saldo en el próximo resumen.</p>` : ''}
       <div class="fg"><label>¿De qué cuenta salió la plata?</label><select data-payacc="${x.id}">${payAccOptions()}</select></div>
       ${opts.length > 2 && S.accounts.some((a) => !a.archived && a.currency === 'USD') ? `<div class="fg"><label>Si pagás los USD con dólares: ¿de qué cuenta en dólares salieron?</label><select data-payusd="${x.id}">${payUsdAccOptions()}</select></div>` : ''}
-      <div class="add-row" style="margin-bottom:.4rem"><div class="fg"><label>Monto en pesos</label><input type="number" inputmode="decimal" step="0.01" min="0" data-payamt="${x.id}" value="${opts[0][2]}" readonly></div>
+      <div class="add-row" style="margin-bottom:.4rem"><div class="fg"><label>Monto en pesos</label><input type="number" inputmode="decimal" step="0.01" min="0" data-payamt="${x.id}" value="${defOpt[2]}" readonly></div>
         <div class="fg"><label>Fecha de pago</label><input type="date" data-paydate="${x.id}" value="${localDate()}"></div></div>
       <div style="display:flex;gap:.5rem;flex-wrap:wrap"><button class="btn btn-primary btn-sm" data-paygo="${x.id}"><i class="ti ti-check"></i>Registrar pago</button>${pdfBtn(x)}
         <button class="btn btn-danger btn-xs" data-delstm="${x.id}" aria-label="Eliminar resumen"><i class="ti ti-trash"></i></button></div></div>`;
