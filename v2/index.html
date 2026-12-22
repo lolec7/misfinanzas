@@ -481,6 +481,8 @@ body{background:linear-gradient(180deg,#f3f6fc 0,#e9eff8 100%) fixed}
           <div class="fg full" id="g-reimb">
             <label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:14px"><input type="checkbox" id="f-reimb" style="width:auto"> Me lo va a reintegrar otra persona o empresa</label>
             <input id="f-payer" class="hidden" maxlength="60" placeholder="¿Quién? Ej: Trabajo" style="margin-top:6px"></div>
+          <div class="fg full hidden" id="g-refof"><label for="f-refof">¿De qué gasto es este reintegro?</label><select id="f-refof"></select>
+            <div class="hint" id="f-refofhint" style="margin-top:4px">Si lo vinculás, ese gasto cuenta solo tu parte y este ingreso no suma a tus ingresos.</div></div>
           <div class="fg full"><label for="f-desc">Descripción / comercio</label><input id="f-desc" maxlength="120" placeholder="Ej: Carrefour, Netflix, Sueldo…" autocomplete="off"></div>
           <div class="fg full"><label for="f-tags">Etiquetas (separadas por coma)</label><input id="f-tags" maxlength="120" placeholder="Ej: vacaciones, regalo"></div>
           <div class="fg full"><label for="f-notes">Notas</label><textarea id="f-notes" maxlength="400" placeholder="Opcional…"></textarea></div>
@@ -802,15 +804,23 @@ function fillCatalogSelects() {
    RESUMEN
    ===================================================================== */
 let chCat = null, chBar = null, chLine = null;
-const sumArs = (arr) => arr.reduce((s, t) => s + (t.amount_ars || 0), 0);
+/* Reintegros vinculados: un ingreso con refund_of apunta al gasto que reintegra.
+   El gasto cuenta NETO (monto − reintegros) y el ingreso vinculado no cuenta como ingreso. */
+function refundMap() {
+  const m = {};
+  for (const t of S.txs) if (t.refund_of && t.kind === 'ingreso' && t.status === 'confirmado') m[t.refund_of] = (m[t.refund_of] || 0) + (t.amount_ars || 0);
+  return m;
+}
+const netOf = (t, m) => (t.kind === 'gasto' ? Math.max(0, (t.amount_ars || 0) - ((m || refundMap())[t.id] || 0)) : (t.amount_ars || 0));
+const sumArs = (arr) => { const m = refundMap(); return arr.reduce((s, t) => s + netOf(t, m), 0); };
 const confirmed = () => S.txs.filter((t) => t.status === 'confirmado');
 // Gastos propios: excluye lo que te reintegra un tercero (no es gasto tuyo)
-const own = () => confirmed().filter((t) => !t.reimbursable_by);
+const own = () => confirmed().filter((t) => !t.reimbursable_by && !t.refund_of);
 
 function spentByCategory(mes) {
-  const map = {};
+  const map = {}, rm = refundMap();
   own().filter((t) => t.kind === 'gasto' && t.occurred_on.slice(0, 7) === mes)
-    .forEach((t) => { map[t.category_id || ''] = (map[t.category_id || ''] || 0) + (t.amount_ars || 0); });
+    .forEach((t) => { map[t.category_id || ''] = (map[t.category_id || ''] || 0) + netOf(t, rm); });
   return map;
 }
 
@@ -881,16 +891,17 @@ function renderCatDet() {
   const d = S.catDet && S.catDet[S.catOpen];
   if (!d) { box.innerHTML = ''; $$('#r-legend .lg-row').forEach((r) => r.classList.remove('on')); return; }
   $$('#r-legend .lg-row').forEach((r) => r.classList.toggle('on', r.dataset.catdet === S.catOpen));
+  const rm = refundMap();
   const txRow = (t) => `<div class="tx" style="padding:.5rem 0">
       <div class="tx-date">${t.occurred_on.slice(8, 10)}/${t.occurred_on.slice(5, 7)}</div>
       <div class="tx-main"><div class="tx-desc">${esc(t.description) || 'Sin descripción'}</div></div>
-      <div class="tx-amt g">${fmtN(t.amount_ars || 0)}${t.currency === 'USD' ? `<small>USD ${fmtD(t.amount)}</small>` : ''}</div>
+      <div class="tx-amt g">${fmtN(netOf(t, rm))}${rm[t.id] ? `<small>de ${fmtN(t.amount_ars || 0)} − ${fmtN(rm[t.id])} reintegrado</small>` : t.currency === 'USD' ? `<small>USD ${fmtD(t.amount)}</small>` : ''}</div>
       <button class="btn btn-ghost btn-xs" data-edit="${t.id}" aria-label="Editar"><i class="ti ti-pencil"></i></button></div>`;
   let body;
   if (d.grouped) {
     // "Otras categorías": primero las categorías (de mayor a menor); al tocar una se abren sus movimientos
     const g = {};
-    d.txs.forEach((t) => { const k = t.category_id || ''; (g[k] = g[k] || { name: (catById(k)?.name) || 'Sin categoría', total: 0, txs: [] }); g[k].total += t.amount_ars || 0; g[k].txs.push(t); });
+    d.txs.forEach((t) => { const k = t.category_id || ''; (g[k] = g[k] || { name: (catById(k)?.name) || 'Sin categoría', total: 0, txs: [] }); g[k].total += netOf(t, rm); g[k].txs.push(t); });
     body = Object.entries(g).sort((a, b) => b[1].total - a[1].total).map(([k, x]) => `<div class="catsub">
       <div class="catsub-h ${S.catSub === k ? 'on' : ''}" data-catsub="${esc(k)}" role="button" tabindex="0"><i class="ti ti-chevron-${S.catSub === k ? 'down' : 'right'}"></i>
         <span class="lg-n">${esc(x.name)}</span><small>${x.txs.length} mov.</small><b>${fmtN(x.total)}</b></div>
@@ -905,8 +916,8 @@ function drawCharts(mes, gas) {
   [chCat, chBar, chLine].forEach((c) => c && c.destroy()); chCat = chBar = chLine = null;
   Chart.defaults.font.family = "'DM Sans', system-ui, sans-serif";
   // dona por categoría
-  const by = {};
-  gas.forEach((t) => { by[t.category_id || ''] = (by[t.category_id || ''] || 0) + (t.amount_ars || 0); });
+  const by = {}, rmg = refundMap();
+  gas.forEach((t) => { by[t.category_id || ''] = (by[t.category_id || ''] || 0) + netOf(t, rmg); });
   const all = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([id, v]) => [(catById(id)?.name) || 'Sin categoría', v]);
   // las 5 mayores + "Otros" (así la leyenda y la dona siempre coinciden)
   const entries = all.length > 6 ? [...all.slice(0, 5), ['Otras categorías', all.slice(5).reduce((s, e) => s + e[1], 0)]] : all;
@@ -951,13 +962,28 @@ function drawCharts(mes, gas) {
 /* =====================================================================
    CARGAR
    ===================================================================== */
+/* «¿De qué gasto es este reintegro?»: solo para ingresos de categoría Reintegros */
+function updateRefof(sel) {
+  const c = catById($('#f-cat').value);
+  const on = S.tipo === 'ingreso' && c && normS(c.name) === 'reintegros';
+  $('#g-refof').classList.toggle('hidden', !on);
+  if (!on) { $('#f-refof').innerHTML = ''; return; }
+  const keep = sel !== undefined ? sel : $('#f-refof').value; const rm = refundMap(); const since = new Date(Date.now() - 200 * 864e5).toISOString().slice(0, 10);
+  const cand = S.txs.filter((t) => t.kind === 'gasto' && t.status === 'confirmado' && t.currency === 'ARS' && !t.reimbursable_by && t.occurred_on >= since
+    && ((t.amount_ars || 0) - (rm[t.id] || 0) > 0.004 || t.id === keep)).sort((a, b) => b.occurred_on.localeCompare(a.occurred_on));
+  $('#f-refof').innerHTML = '<option value="">Sin vincular (cuenta como ingreso)</option>' + cand.map((t) => {
+    const falta = (t.amount_ars || 0) - (rm[t.id] || 0) + (S.editId && (S.txs.find((x) => x.id === S.editId) || {}).refund_of === t.id ? Number((S.txs.find((x) => x.id === S.editId) || {}).amount_ars || 0) : 0);
+    return `<option value="${t.id}">${t.occurred_on.slice(8, 10)}/${t.occurred_on.slice(5, 7)} · ${esc(t.description || 'sin descripción')} · ${fmtN(t.amount_ars || 0)}${rm[t.id] ? ` (ya reintegrado ${fmtN(rm[t.id])})` : ''}</option>`;
+  }).join('');
+  $('#f-refof').value = keep && cand.some((t) => t.id === keep) ? keep : '';
+}
 function setTipo(t) {
   S.tipo = t; S.xfer = false; $('#f-panel').classList.remove('hidden'); $('#t-panel').classList.add('hidden'); $('#tp-transf').className = 'type-btn';
   $('#tp-gasto').className = 'type-btn' + (t === 'gasto' ? ' t-gasto' : '');
   $('#tp-ingreso').className = 'type-btn' + (t === 'ingreso' ? ' t-ingreso' : '');
   ['g-sub', 'g-medio', 'g-reimb'].forEach((id) => $('#' + id).classList.toggle('hidden', t !== 'gasto'));
   $('#l-acc').textContent = t === 'ingreso' ? 'Cuenta destino' : 'Cuenta';
-  onMedioChange(); fillCatalogSelects();
+  onMedioChange(); fillCatalogSelects(); updateRefof('');
 }
 function onMedioChange() { $('#g-card').classList.toggle('hidden', !(S.tipo === 'gasto' && $('#f-medio').value === 'credito')); }
 function onMonedaChange() {
@@ -985,7 +1011,7 @@ async function refreshFx() {
 function clearForm() {
   ['f-monto', 'f-desc', 'f-tags', 'f-notes'].forEach((id) => { $('#' + id).value = ''; });
   $('#f-fecha').value = localDate();
-  $('#f-reimb').checked = false; $('#f-payer').classList.add('hidden');
+  $('#f-reimb').checked = false; $('#f-payer').classList.add('hidden'); updateRefof('');
   $('#f-sub').value = 'variable'; S.subTouched = false; $('#f-subhint').textContent = '';
 }
 /* Fijo / variable por concepto: la app recuerda el tipo del ÚLTIMO gasto confirmado con el
@@ -1042,8 +1068,15 @@ async function saveTx() {
     category_id: $('#f-cat').value || null, account_id: $('#f-acc').value || null,
     card_id: gasto && medio === 'credito' ? ($('#f-card').value || null) : null,
     payment_method: medio, expense_type: gasto ? $('#f-sub').value : null, source: 'manual',
-    reimbursable_by: reimb ? payer : null
+    reimbursable_by: reimb ? payer : null,
+    refund_of: !gasto && $('#f-refof').value ? $('#f-refof').value : null
   };
+  if (row.refund_of) {
+    const g = S.txs.find((x) => x.id === row.refund_of);
+    if (cur !== 'ARS') return toast('Los reintegros vinculados son solo en pesos', 'err');
+    const ya = refundMap()[row.refund_of] || 0; const mio = S.editId ? ((S.txs.find((x) => x.id === S.editId) || {}).refund_of === row.refund_of ? Number((S.txs.find((x) => x.id === S.editId) || {}).amount_ars || 0) : 0) : 0;
+    if (g && amount + ya - mio > (g.amount_ars || 0) + 0.004) return toast(`El reintegro supera el gasto: de ${fmtN(g.amount_ars)} ya se reintegraron ${fmtN(ya - mio)}`, 'err');
+  }
   if (S.editId) return saveEdit(row);
   const saved = must(await sb.from('transactions').insert(row).select().single());
   S.txs.unshift(normTx(saved));
@@ -1065,7 +1098,7 @@ function startEditTx(id) {
   S.editId = id; setTipo(t.kind); setEditUi(true);
   $('#f-fecha').value = t.occurred_on; $('#f-monto').value = t.amount; $('#f-moneda').value = t.currency;
   $('#f-fx').value = t.fx_rate || ''; if (t.fx_source) $('#f-fxsrc').value = t.fx_source; onMonedaChange();
-  $('#f-cat').value = t.category_id || ''; $('#f-acc').value = t.account_id || '';
+  $('#f-cat').value = t.category_id || ''; $('#f-acc').value = t.account_id || ''; updateRefof(t.refund_of || '');
   if (t.kind === 'gasto') {
     if (t.payment_method) $('#f-medio').value = t.payment_method; onMedioChange();
     $('#f-card').value = t.card_id || ''; $('#f-sub').value = t.expense_type || 'variable'; S.subTouched = true; $('#f-subhint').textContent = '';
@@ -1109,6 +1142,7 @@ function renderMovs() {
   const rbs = acc && !cat && !tipo ? S.reimb.filter((r) => r.account_id === acc && r.received_on.slice(0, 7) === mes) : [];
   const box = $('#m-list');
   if (!mv.length && !xs.length && !cps.length && !cpu.length && !rbs.length) { box.innerHTML = '<div class="empty"><i class="ti ti-inbox"></i>Sin movimientos para este período</div>'; $('#m-count').textContent = ''; return; }
+  const rmv = refundMap();
   const txHtml = (t) => {
     const c = catById(t.category_id), a = accById(t.account_id), k = cardById(t.card_id);
     const sign = t.kind === 'ingreso' ? '+' : '−';
@@ -1119,6 +1153,8 @@ function renderMovs() {
       <div class="tx-main"><div class="tx-desc">${esc(t.description) || '<span style="color:var(--text3)">Sin descripción</span>'}</div>
         <div class="tx-meta">${c ? `<span class="chip">${esc(c.name)}</span>` : ''}${t.expense_type ? `<button type="button" class="chip ${t.expense_type}" data-togtype="${t.id}" title="Tocá para cambiar entre fijo y variable">${t.expense_type}</button>` : ''}
           ${k ? `<span class="chip">${esc(k.name)}</span>` : a ? `<span class="chip">${esc(a.name)}</span>` : ''}
+          ${rmv[t.id] ? `<span class="chip proj">reintegrado ${fmtN(rmv[t.id])} · neto ${fmtN(netOf(t, rmv))}</span>` : ''}
+          ${t.refund_of ? `<span class="chip proj">reintegro de «${esc((S.txs.find((x) => x.id === t.refund_of) || {}).description || 'un gasto')}»</span>` : ''}
           ${t.reimbursable_by ? `<span class="chip proj">${t.reimbursement_id ? 'reintegrado' : 'a reintegrar'} · ${esc(t.reimbursable_by)}</span>` : ''}
           ${t.status === 'proyectado' ? '<span class="chip proj">proyectado</span>' : ''}${t.tags.map((x) => `<span class="chip">#${esc(x)}</span>`).join('')}</div></div>
       <div class="tx-amt ${t.kind === 'ingreso' ? 'i' : 'g'}">${main}${sub}</div>
@@ -1270,13 +1306,13 @@ function planHtml(p) {
 const nextMonthOf = (ym) => { const [y, m] = ym.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
 const isPlainExpense = (t) => t.kind === 'gasto' && t.status === 'confirmado' && t.source !== 'cuotas' && !t.installment_plan_id && !t.reimbursable_by && !(t.tags || []).includes('ajuste');
 function conceptsByType(type, base) {
-  const cur = base || curMonth(), m1 = prevMonthOf(cur), m2 = prevMonthOf(m1); const by = new Map();
+  const cur = base || curMonth(), m1 = prevMonthOf(cur), m2 = prevMonthOf(m1); const by = new Map(), rmf = refundMap();
   for (const t of S.txs) {
     if (!isPlainExpense(t) || t.expense_type !== type) continue;
     const ym = t.occurred_on.slice(0, 7); if (ym !== cur && ym !== m1 && ym !== m2) continue;
     const k = normS(t.description); if (k.length < 2) continue;
     let c = by.get(k); if (!c) by.set(k, c = { k, months: {}, last: t, count: 0 });
-    c.months[ym] = (c.months[ym] || 0) + (t.amount_ars || 0); c.count++;
+    c.months[ym] = (c.months[ym] || 0) + netOf(t, rmf); c.count++;
     if (t.occurred_on > c.last.occurred_on || (t.occurred_on === c.last.occurred_on && String(t.created_at) > String(c.last.created_at))) c.last = t;
   }
   return { by, cur, m1 };
@@ -1677,10 +1713,10 @@ function renderResumenFijos(mes) {
   const fijoKeys = new Set([...paidKeys, ...pend.map((c) => c.k)]);
   let cands = [];
   if (actual) cands = [...conceptsByType('variable', mes).by.values()].filter((c) => Object.keys(c.months).length >= 2 && !fijoKeys.has(c.k)).sort((a, b) => (b.last.amount_ars || 0) - (a.last.amount_ars || 0)).slice(0, 10);
-  const totPaid = paid.reduce((a, t) => a + (t.amount_ars || 0), 0), totPend = pend.reduce((a, c) => a + c.est, 0);
+  const rmx = refundMap(); const totPaid = paid.reduce((a, t) => a + netOf(t, rmx), 0), totPend = pend.reduce((a, c) => a + c.est, 0);
   const M = (n) => `<b style="font-family:'DM Mono',monospace">${fmtN(n)}</b>`;
   const chip = (t) => (catById(t.category_id) ? ` <span class="chip">${esc(catById(t.category_id).name)}</span>` : '');
-  const rowPaid = (t) => `<div class="month-row" style="align-items:center;gap:.5rem"><span style="min-width:0;overflow-wrap:anywhere"><span class="hint">${t.occurred_on.slice(8, 10)}/${t.occurred_on.slice(5, 7)}</span> ${esc(t.description)}${chip(t)}</span><span style="white-space:nowrap">${M(t.amount_ars || 0)} <span class="chip" style="background:var(--green-bg,#e6f6ec);color:var(--green,#15803d)">pagado</span></span></div>`;
+  const rowPaid = (t) => `<div class="month-row" style="align-items:center;gap:.5rem"><span style="min-width:0;overflow-wrap:anywhere"><span class="hint">${t.occurred_on.slice(8, 10)}/${t.occurred_on.slice(5, 7)}</span> ${esc(t.description)}${chip(t)}</span><span style="white-space:nowrap">${M(netOf(t, rmx))} <span class="chip" style="background:var(--green-bg,#e6f6ec);color:var(--green,#15803d)">pagado</span></span></div>`;
   const rowPend = (c) => `<div class="month-row" style="align-items:center;gap:.5rem"><span style="min-width:0;overflow-wrap:anywhere">${esc(c.last.description)}${chip(c.last)}</span><span style="display:flex;gap:.4rem;align-items:center;white-space:nowrap">${M(c.est)} <span class="chip">falta pagar</span><button class="btn btn-ghost btn-xs" data-togtype="${c.last.id}" aria-label="Dejar de contarlo como fijo">Quitar</button></span></div>`;
   box.innerHTML = `<div class="panel sect"><div class="sect-head"><div class="sect-title"><span class="sect-ico"><i class="ti ti-pin"></i></span>Gastos fijos · ${esc(mLabel(mes))}</div>${paid.length || pend.length ? `<span class="hint">${M(totPaid + totPend)}${pend.length ? ' estimado' : ''}</span>` : ''}</div>
     ${paid.length || pend.length ? `${paid.map(rowPaid).join('')}${pend.map(rowPend).join('')}
@@ -2239,6 +2275,7 @@ function bindEvents() {
   $('#f-fxsrc').onchange = () => { localStorage.setItem('mf_fxsrc', $('#f-fxsrc').value); refreshFx(); };
   $('#btn-clear').onclick = () => (S.editId ? cancelEdit() : clearForm());
   $('#f-cat').onchange = () => { // categoria «Trabajo» = gasto a reintegrar
+    updateRefof();
     const c = catById($('#f-cat').value); if (c && c.kind === 'gasto' && normS(c.name) === 'trabajo' && !$('#f-reimb').checked) { $('#f-reimb').checked = true; $('#f-reimb').onchange(); }
   };
   $('#f-reimb').onchange = () => { const on = $('#f-reimb').checked; $('#f-payer').classList.toggle('hidden', !on); if (on && !$('#f-payer').value) $('#f-payer').value = localStorage.getItem('mf_payer') || 'Trabajo'; };
