@@ -941,7 +941,7 @@ const mesNom = (ym) => MES_LARGO[+ym.slice(5, 7) - 1];
 const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches; // «Reducir movimiento» del celular
 function toggleCash() { // abre o cierra el detalle sin redibujar, para que se vea la animación
   S.cfOpen = !S.cfOpen; const b = $('#r-io .hm-prog'); if (!b) return;
-  b.setAttribute('aria-expanded', S.cfOpen); $('.hm-mas span', b).textContent = S.cfOpen ? 'Ocultar el detalle' : 'Ver cómo llegaste a este número'; $('#r-cf').classList.toggle('on', S.cfOpen);
+  b.setAttribute('aria-expanded', S.cfOpen); $('#r-cf').classList.toggle('on', S.cfOpen);
 }
 function stepMonth(d) {
   const ms = homeMonths(), i = ms.indexOf(homeMes()) + d; // la lista va del más nuevo al más viejo
@@ -993,7 +993,7 @@ function renderResumen() {
     $('#r-io').innerHTML = `<button type="button" class="hm-prog" data-cf="1" aria-expanded="${!!S.cfOpen}" aria-controls="r-cf">
       <span class="hm-bar"><i data-gk="dia" data-g="${((dia / dias) * 100).toFixed(1)}%"></i></span>
       <span class="hm-dias"><span>Día ${dia} de ${dias}</span><span>${faltan ? `${faltan === 1 ? 'Queda 1 día' : `Quedan ${faltan} días`}` : 'Último día del mes'}</span></span>
-      <span class="hm-mas"><span>${S.cfOpen ? 'Ocultar el detalle' : 'Ver cómo llegaste a este número'}</span><i class="ti ti-chevron-down"></i></span></button>
+      <span class="hm-mas"><span>Detalle</span><i class="ti ti-chevron-down"></i></span></button>
       <div class="ct-d ${S.cfOpen ? 'on' : ''}" id="r-cf"><div class="cfs">${row(`Empezaste ${mesNom(mes)} con`, f.empezo, true)}${row('Entraron', f.entro)}${row('Gastos pagados al momento', f.gasto)}
       ${f.tarjeta ? row('Resúmenes de tarjeta que pagaste', f.tarjeta) : ''}${f.reint ? row('Te devolvieron del trabajo', f.reint) : ''}${Math.abs(f.transf) > 0.004 ? row(f.transf < 0 ? 'Pasaste a dólares o inversiones' : 'Volvió de dólares o inversiones', f.transf) : ''}${Math.abs(f.resto) > 0.009 ? row('Sin clasificar', f.resto) : ''}</div></div>`;
     growBars($('#r-io'), 'width', G.mes);
